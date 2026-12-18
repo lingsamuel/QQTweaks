@@ -7,16 +7,28 @@
 | 问题 | 已确认 | 仍待验证 |
 | --- | --- | --- |
 | 复制 GIF 后只剩一帧 | [粘贴回放](docs/research/2026-12-19/gif.md)中，QQ 富文本可保留原 GIF，纯位图在插入前转成单帧，纯文件列表触发文件传输 | 实际复制时各应用提供的格式组合及接收端文件 |
-| 个别图片空白 | 同一份 WebP 经 QQ 两个原生接口读取失败，经 Windows 解码后转成 PNG 可读 | 消息实际走哪条解码路径，重启后恢复的图片是否属于另一类故障 |
+| 个别图片空白 | 原版聊天控件对静态 WebP 返回成功但布局为 0×0。兼容 DLL 已在隔离进程恢复尺寸、位图像素和查看格式检查 | 登录实例中的可见预览、实际点击与重启前后路径 |
 | 多图消息先能预览，随后逐张变成占位符 | [六图案例](docs/research/2026-12-19/README.md#原消息显示失败图标)无需点击就会发生。六份候选缩略图都能解码，仅一份有对应的 4K 文件 | 是哪次图片更新覆盖了预览，目标文件缺失时为什么没能保留缩略图 |
 | 嵌套记录滚动卡顿 | 一格滚轮后主线程消耗约 156–203 ms CPU 时间，出现多轮临时内存增长 | 嵌套层数的独立影响，减少动画帧能改善多少 |
 | 截图全黑 | 一条截图路径在 `BitBlt` 失败后仍返回成功 | 当时失败的具体环节，以及与记录窗口空白是否同因 |
 
-[2026-12-19 调查记录](docs/research/2026-12-19/README.md) 包括环境、测量数据、模块定位、反例和后续验证方案。当前仓库只有研究材料和诊断脚本，尚未实现或安装客户端补丁。
+[2026-12-19 调查记录](docs/research/2026-12-19/README.md) 包括环境、测量数据、模块定位、反例和后续验证方案。[图片兼容 DLL](docs/image-fixes.md) 目前仅由隔离测试程序显式加载，未安装到日用 QQ。
 
 ## 复现实验
 
 从仓库根目录运行。以下命令适用于 WSL 调用 Windows PowerShell 的环境。Windows 会把本机 WSL 共享目录识别为远程路径，示例中的执行策略仅对本次启动的进程生效。脚本在受信任的本地路径运行时可省略该参数。
+
+### 回放原生图片控件
+
+需要 GNU Make、MinGW-w64 i686 和 MinHook v1.3.4 源码。默认使用 `~/RefProjects/minhook-v1.3.4`，可通过 `make MINHOOK=源码目录` 指定。构建产物在 `build/`。第二次运行加入 `-WithFix`，仅在测试进程内调用 `QQTweaks.dll` 的 `InitializeImages`。
+
+```sh
+make -j4
+/mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQImageControls.ps1' -BinDir 'D:\Tencent\QQ\Bin'
+/mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQImageControls.ps1' -BinDir 'D:\Tencent\QQ\Bin' -WithFix
+```
+
+脚本核对 AFCtrl 指纹，在仓库内生成合成样本，检查运行前后文件名及内容一致。无开关时断言原始故障，带开关时检查修复结果。宿主模拟会话和窗口服务，不启动 QQ。详见[实验范围](docs/image-fixes.md)。
 
 ### 查看进程资源
 

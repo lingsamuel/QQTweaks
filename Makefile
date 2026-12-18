@@ -1,0 +1,26 @@
+# WSL 下使用 MinGW-w64 生成 Windows x86 原生实验程序和兼容 DLL。
+CXX := i686-w64-mingw32-g++
+CC := i686-w64-mingw32-gcc
+MINHOOK ?= $(HOME)/RefProjects/minhook-v1.3.4
+CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -Wno-cast-function-type -static -s
+export TMPDIR := $(CURDIR)/build
+
+.PHONY: all
+all: build/image-probe.exe build/QQTweaks.dll
+
+build/image-probe.exe: tests/image-probe.cpp tests/replacement.h | build
+	$(CXX) $(CXXFLAGS) -municode $< -o $@ -lole32 -loleaut32
+
+build/%.o: $(MINHOOK)/src/%.c | build
+	$(CC) -O2 -c $< -o $@
+
+build/QQTweaks.dll: src/install.cpp src/webp.cpp src/images.h build/hook.o build/buffer.o build/trampoline.o build/hde/hde32.o
+	$(CXX) $(CXXFLAGS) -shared -I$(MINHOOK)/include $(filter %.cpp %.o,$^) -o $@ -lole32 -lwindowscodecs -luuid
+	cp $(MINHOOK)/LICENSE.txt build/MinHook-LICENSE.txt
+
+build:
+	mkdir -p build
+
+build/hde/hde32.o: | build/hde
+build/hde:
+	mkdir -p $@
