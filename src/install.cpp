@@ -80,12 +80,15 @@ InstallProgress tryInstallAvailableImages() {
     }
 
     bool addReplacement = false;
+    auto graphics = GetModuleHandleW(L"xGraphic32.dll");
     if (!replacementInstalled && af && GetModuleHandleW(L"Common.dll") &&
-        GetModuleHandleW(L"GF.dll") && GetModuleHandleW(L"xGraphic32.dll")) {
+        GetModuleHandleW(L"GF.dll") && graphics) {
         if (!ensureMinHook() || !ensurePinned() || !prepareReplacement(af)) {
             markFailed();
             return InstallProgress::Mismatch;
         }
+        // 滚动与图片替换依赖相同的控件模块，合并为同一批启用。
+        prepareScroll(af, graphics);
         addReplacement = true;
     }
 

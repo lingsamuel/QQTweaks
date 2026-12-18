@@ -89,6 +89,34 @@ static SIZE cxPreview(const wstring &path) {
 }
 
 #include "replacement.h"
+#include "scroll.h"
+
+static wstring testProxyPath() {
+    wchar_t exe[MAX_PATH];
+    DWORD len = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    check(len && len < MAX_PATH, "test executable path");
+    wstring path(exe);
+    return path.substr(0, path.rfind(L'\\') + 1) + L"version.dll";
+}
+
+// 系统策略可能强制测试宿主优先命中 System32。仍先按短名检查实际结果，
+// 仅在确认该策略和系统模块同时命中时，单独用测试目录路径验证代理行为。
+static HMODULE loadTestProxy(const wstring &name) {
+    HMODULE module = LoadLibraryW(name.c_str());
+    PROCESS_MITIGATION_IMAGE_LOAD_POLICY policy{};
+    if (!module || !GetProcessMitigationPolicy(GetCurrentProcess(), ProcessImageLoadPolicy,
+                                               &policy, sizeof(policy)) ||
+        !policy.PreferSystem32Images)
+        return module;
+    wchar_t system[MAX_PATH];
+    UINT n = GetSystemDirectoryW(system, MAX_PATH);
+    check(n && n < MAX_PATH, "system directory");
+    if (module != GetModuleHandleW((wstring(system) + L"\\version.dll").c_str()))
+        return module;
+    check(FreeLibrary(module), "release system probe reference");
+    puts("PreferSystem32Images: short name selected System32, testing proxy by full path");
+    return LoadLibraryW(testProxyPath().c_str());
+}
 
 // 验证代理 version.dll 能透传全部常用版本接口，并从系统目录独立加载原库。
 static void verifyVersionForwarding(HMODULE proxy, const wstring &qqExe) {
@@ -164,7 +192,7 @@ static void verifyVersionForwarding(HMODULE proxy, const wstring &qqExe) {
     UINT sn = GetSystemDirectoryW(sysPath, MAX_PATH);
     check(pn > 0 && pn < MAX_PATH && sn > 0 && sn + 13 < MAX_PATH, "module paths");
     wstring realPath = wstring(sysPath) + L"\\version.dll";
-    check(_wcsicmp(proxyPath, realPath.c_str()) != 0, "proxy loaded from app dir");
+    check(_wcsicmp(proxyPath, testProxyPath().c_str()) == 0, "proxy loaded from app dir");
     HMODULE realMod = GetModuleHandleW(realPath.c_str());
     check(realMod != nullptr && realMod != proxy, "distinct system version.dll");
 }
@@ -196,7 +224,7 @@ int wmain(int argc, wchar_t **argv) {
     if (arg3.rfind(L"proxy-early:", 0) == 0) {
         // 模拟 QQ.exe 启动顺序：先由应用目录加载 version.dll，再分阶段加载图片模块。
         wstring proxySpec = arg3.substr(12);
-        HMODULE proxy = LoadLibraryW(proxySpec.c_str());
+        HMODULE proxy = loadTestProxy(proxySpec);
         check(proxy != nullptr, "load proxy early");
         verifyVersionForwarding(proxy, bin + L"\\QQ.exe");
         HMODULE ark = LoadLibraryExW((bin + L"\\arkImage.dll").c_str(), nullptr,
@@ -224,7 +252,7 @@ int wmain(int argc, wchar_t **argv) {
     } else if (arg3.rfind(L"proxy-guard:", 0) == 0) {
         // 非 QQ.exe 进程且未设置测试环境变量：应只透传 version.dll，不安装任何钩子。
         wstring proxySpec = arg3.substr(12);
-        HMODULE proxy = LoadLibraryW(proxySpec.c_str());
+        HMODULE proxy = loadTestProxy(proxySpec);
         check(proxy != nullptr, "load proxy guard");
         verifyVersionForwarding(proxy, bin + L"\\QQ.exe");
         loadLibraries(bin);
@@ -242,6 +270,10 @@ int wmain(int argc, wchar_t **argv) {
             check(initialize && initialize() && initialize(), "initialize DLL");
         }
     }
+    if (fixed)
+        check(waitForPatch(reinterpret_cast<const BYTE *>(af) + 0x16edcb, 2000, "scroll"),
+              "scroll hook");
+    testScroll(fixed);
     const wstring root = L"OSRoot:" + dir;
     unsigned png = 0;
     for (const wstring name : {L"sample.jpg", L"sample.png", L"png.jpg", L"sample.gif", L"sample.webp",

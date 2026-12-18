@@ -9,7 +9,7 @@
 | 复制 GIF 后只剩一帧 | [粘贴回放](docs/research/2026-12-19/gif.md)中，QQ 富文本可保留原 GIF，纯位图在插入前转成单帧，纯文件列表触发文件传输 | 实际复制时各应用提供的格式组合及接收端文件 |
 | 个别图片空白 | 原版聊天控件对静态 WebP 返回成功但布局为 0×0。兼容 DLL 已在隔离进程恢复尺寸、位图与纹理像素，并通过查看格式检查 | 登录实例中的可见预览、实际点击与重启前后路径 |
 | 多图消息先能预览，随后逐张变成占位符 | 按[六图案例](docs/research/2026-12-19/README.md#原消息显示失败图标)回放，原版 ChatRichEdit 覆盖五张预览。修复后两套控件都保留一张大图、五张缩略图和各自的点击目标 | 真实客户端走哪条分支，消息分组是否影响上游调度 |
-| 嵌套记录滚动卡顿 | 一格滚轮后主线程消耗约 156–203 ms CPU 时间，出现多轮临时内存增长 | 嵌套层数的独立影响，减少动画帧能改善多少 |
+| 嵌套记录滚动卡顿 | [超长记录](docs/research/2026-12-19/scroll/tall.md)每轮仅一个嵌入帧就新建约 106 MiB。已接入[可见区域绘制](docs/scroll-fix.md)，保留惯性和动画 | 日用窗口的滚动、选择、动态图片及不同 DPI 下的实际表现 |
 | 截图全黑 | 一条截图路径在 `BitBlt` 失败后仍返回成功 | 当时失败的具体环节，以及与记录窗口空白是否同因 |
 
 [2026-12-19 调查记录](docs/research/2026-12-19/README.md) 包括环境、测量数据、模块定位、反例和后续验证方案。[图片兼容修复](docs/image-fixes.md) 同时构建显式测试用 `build/QQTweaks.dll` 与单文件代理 `build/version.dll`，均只在仓库内完成隔离验证，未自动安装到日用 QQ。
@@ -18,7 +18,7 @@
 
 从仓库根目录运行。以下命令适用于 WSL 调用 Windows PowerShell 的环境。Windows 会把本机 WSL 共享目录识别为远程路径，示例中的执行策略仅对本次启动的进程生效。脚本在受信任的本地路径运行时可省略该参数。
 
-### 回放原生图片控件
+### 回放原生图片控件和嵌入帧绘制
 
 需要 GNU Make、MinGW-w64 i686 和 MinHook v1.3.4 源码。默认使用 `~/RefProjects/minhook-v1.3.4`，可通过 `make MINHOOK=源码目录` 指定。构建产物在 `build/`（包含 `image-probe.exe`、`QQTweaks.dll` 与 `version.dll`）。第二次运行加入 `-WithFix`，仅在测试进程内调用 `QQTweaks.dll` 的 `InitializeImages`；第三条命令隔离验证 `version.dll` 代理的导出转发、进程门控与分阶段自动接入。
 
@@ -29,7 +29,9 @@ make -j4
 /mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQVersionProxy.ps1' -BinDir 'D:\Tencent\QQ\Bin'
 ```
 
-脚本核对 AFCtrl 指纹，在仓库内生成合成样本，检查运行前后文件名及内容一致。无开关时断言原始故障，带开关与代理验证时检查修复结果。宿主模拟会话和窗口服务，不启动 QQ。如需手工试用代理，全部退出 QQ 后将 `build/version.dll` 复制到 `D:\Tencent\QQ\Bin\version.dll` 即可，退出 QQ 并删除该文件即还原。详见[实验范围](docs/image-fixes.md)。
+脚本核对 AFCtrl 指纹，在仓库内生成合成样本，检查运行前后文件名及内容一致。无开关时断言原始行为，带开关与代理验证时检查图片修复、实际子画布大小、布局和像素。宿主模拟会话和窗口服务，不启动 QQ。若测试进程启用了 `PreferSystem32Images` 且短名选中系统库，测试会报告这一限制，再按完整路径验证代理本身。
+
+手工试用前请全部退出 QQ。若已有 QQTweaks 代理，先把旧版备份到安装目录外，再将 `build/version.dll` 放到 `D:\Tencent\QQ\Bin\version.dll`。如需退回，退出 QQ 后恢复备份。此前没有代理时，移除新增的 DLL 即可。
 
 ### 查看进程资源
 
