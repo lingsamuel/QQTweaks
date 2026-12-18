@@ -1,0 +1,41 @@
+# QQTweaks
+
+研究 Windows 传统 QQ 的图片显示、截图和聊天记录滚动问题，保存可复现的实验和后续改动。当前基线为 QQ 9.7.23.29400，不覆盖 QQNT。
+
+## 当前结论
+
+| 问题 | 已确认 | 仍待验证 |
+| --- | --- | --- |
+| 个别图片空白 | 同一份 WebP 经 QQ 两个原生接口读取失败，经 Windows 解码后转成 PNG 可读 | 消息实际走哪条解码路径，重启后恢复的图片是否属于另一类故障 |
+| 嵌套记录滚动卡顿 | 一格滚轮后主线程消耗约 156–203 ms CPU 时间，出现多轮临时内存增长 | 嵌套层数的独立影响，减少动画帧能改善多少 |
+| 截图全黑 | 一条截图路径在 `BitBlt` 失败后仍返回成功 | 当时失败的具体环节，以及与记录窗口空白是否同因 |
+
+[2026-12-19 调查记录](docs/research/2026-12-19/README.md) 包括环境、测量数据、模块定位、反例和后续验证方案。当前仓库只有研究材料和诊断脚本，尚未实现或安装客户端补丁。
+
+## 复现实验
+
+从仓库根目录运行。以下命令适用于 WSL 调用 Windows PowerShell 的环境。Windows 会把本机 WSL 共享目录识别为远程路径，示例中的执行策略仅对本次启动的进程生效。脚本在受信任的本地路径运行时可省略该参数。
+
+### 查看进程资源
+
+使用 64 位 PowerShell 7。脚本对每个正在运行的传统 QQ 进程输出一行数据，不操作窗口。没有运行中的 QQ 时无输出。
+
+```sh
+pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Measure-QQResources.ps1'
+```
+
+`FreeMiB` 是空闲虚拟地址总量，`LargestFreeMiB` 是按 64 KiB 对齐后最大的连续空闲块。两者都不能直接代表可用物理内存。若再次黑屏，优先在重启前采样，并记下故障时间及另一个实例是否正常。
+
+### 对照图片解码结果
+
+使用单独的 32 位 Windows PowerShell 进程，将 `-BinDir` 指向可信的传统 QQ 安装目录。实验依赖 Windows WebP 解码器，使用内置合成样本，无需登录或启动 QQ。
+
+```sh
+/mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQImageDecode.ps1' -BinDir 'D:\Tencent\QQ\Bin'
+```
+
+脚本通过 QQ 的非公开原生接口测试格式识别和像素解码。其调用约定及结构布局只在[本次样本](docs/research/2026-12-19/modules.sha256)上验证过。更换模块版本后应先核对接口，错误的布局可能导致测试进程退出。输出中 WebP 两列为 `False`、JPEG 和 PNG 为 `True` 表示复现了该版本的差异。
+
+## 研究数据
+
+仅提交脱敏测量和可再生样本。临时数据放在 `.tmp/`。不提交 QQ 程序文件、聊天内容、账号目录、原始截图或进程转储。
