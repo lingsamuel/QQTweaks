@@ -90,22 +90,158 @@ static SIZE cxPreview(const wstring &path) {
 
 #include "replacement.h"
 
+// 验证代理 version.dll 能透传全部常用版本接口，并从系统目录独立加载原库。
+static void verifyVersionForwarding(HMODULE proxy, const wstring &qqExe) {
+    using GetSizeW = DWORD(WINAPI *)(LPCWSTR, LPDWORD);
+    using GetInfoW = BOOL(WINAPI *)(LPCWSTR, DWORD, DWORD, LPVOID);
+    using GetSizeExW = DWORD(WINAPI *)(DWORD, LPCWSTR, LPDWORD);
+    using GetInfoExW = BOOL(WINAPI *)(DWORD, LPCWSTR, DWORD, DWORD, LPVOID);
+    using GetSizeA = DWORD(WINAPI *)(LPCSTR, LPDWORD);
+    using GetInfoA = BOOL(WINAPI *)(LPCSTR, DWORD, DWORD, LPVOID);
+    using QueryW = BOOL(WINAPI *)(LPCVOID, LPCWSTR, LPVOID *, PUINT);
+    using QueryA = BOOL(WINAPI *)(LPCVOID, LPCSTR, LPVOID *, PUINT);
+    using LangW = DWORD(WINAPI *)(DWORD, LPWSTR, DWORD);
+    using LangA = DWORD(WINAPI *)(DWORD, LPSTR, DWORD);
+
+    auto getSizeW = reinterpret_cast<GetSizeW>(GetProcAddress(proxy, "GetFileVersionInfoSizeW"));
+    auto getInfoW = reinterpret_cast<GetInfoW>(GetProcAddress(proxy, "GetFileVersionInfoW"));
+    auto getSizeExW = reinterpret_cast<GetSizeExW>(GetProcAddress(proxy, "GetFileVersionInfoSizeExW"));
+    auto getInfoExW = reinterpret_cast<GetInfoExW>(GetProcAddress(proxy, "GetFileVersionInfoExW"));
+    auto getSizeA = reinterpret_cast<GetSizeA>(GetProcAddress(proxy, "GetFileVersionInfoSizeA"));
+    auto getInfoA = reinterpret_cast<GetInfoA>(GetProcAddress(proxy, "GetFileVersionInfoA"));
+    auto queryW = reinterpret_cast<QueryW>(GetProcAddress(proxy, "VerQueryValueW"));
+    auto queryA = reinterpret_cast<QueryA>(GetProcAddress(proxy, "VerQueryValueA"));
+    auto langW = reinterpret_cast<LangW>(GetProcAddress(proxy, "VerLanguageNameW"));
+    auto langA = reinterpret_cast<LangA>(GetProcAddress(proxy, "VerLanguageNameA"));
+    check(getSizeW && getInfoW && getSizeExW && getInfoExW && getSizeA && getInfoA && queryW &&
+              queryA && langW && langA,
+          "proxy version exports");
+
+    DWORD handle = 0x12345678;
+    DWORD size = getSizeW(qqExe.c_str(), &handle);
+    check(size > 0 && handle == 0, "GetFileVersionInfoSizeW");
+    std::string buf(size, '\0');
+    check(getInfoW(qqExe.c_str(), 0, size, buf.data()), "GetFileVersionInfoW");
+    VS_FIXEDFILEINFO *info = nullptr;
+    UINT len = 0;
+    check(queryW(buf.data(), L"\\", reinterpret_cast<LPVOID *>(&info), &len) && info &&
+              len == sizeof(VS_FIXEDFILEINFO),
+          "VerQueryValueW");
+    check(HIWORD(info->dwFileVersionMS) == 9 && LOWORD(info->dwFileVersionMS) == 7 &&
+              HIWORD(info->dwFileVersionLS) == 23 && LOWORD(info->dwFileVersionLS) == 29400,
+          "QQ.exe fixed version");
+
+    DWORD sizeEx = getSizeExW(FILE_VER_GET_NEUTRAL, qqExe.c_str(), &handle);
+    check(sizeEx > 0, "GetFileVersionInfoSizeExW");
+    std::string bufEx(sizeEx, '\0');
+    check(getInfoExW(FILE_VER_GET_NEUTRAL, qqExe.c_str(), 0, sizeEx, bufEx.data()),
+          "GetFileVersionInfoExW");
+
+    std::string qqExeA(qqExe.begin(), qqExe.end());
+    DWORD sizeA = getSizeA(qqExeA.c_str(), &handle);
+    check(sizeA > 0, "GetFileVersionInfoSizeA");
+    std::string bufA(sizeA, '\0');
+    check(getInfoA(qqExeA.c_str(), 0, sizeA, bufA.data()), "GetFileVersionInfoA");
+    VS_FIXEDFILEINFO *infoA = nullptr;
+    UINT lenA = 0;
+    check(queryA(bufA.data(), "\\", reinterpret_cast<LPVOID *>(&infoA), &lenA) && infoA &&
+              infoA->dwFileVersionMS == info->dwFileVersionMS &&
+              infoA->dwFileVersionLS == info->dwFileVersionLS,
+          "VerQueryValueA");
+
+    wchar_t langBufW[64]{};
+    char langBufA[64]{};
+    check(langW(0x0804, langBufW, 64) > 0 && langBufW[0] != 0, "VerLanguageNameW");
+    check(langA(0x0409, langBufA, 64) > 0 && langBufA[0] != 0, "VerLanguageNameA");
+
+    SetLastError(0);
+    check(getSizeW(L"Z:\\nonexistent_qqtweaks_probe.exe", &handle) == 0 && GetLastError() != 0,
+          "GetFileVersionInfoSizeW error propagation");
+
+    // 确认代理自身来自测试目录，且真实系统 version.dll 已独立加载，未递归回代理自身。
+    wchar_t proxyPath[MAX_PATH], sysPath[MAX_PATH];
+    DWORD pn = GetModuleFileNameW(proxy, proxyPath, MAX_PATH);
+    UINT sn = GetSystemDirectoryW(sysPath, MAX_PATH);
+    check(pn > 0 && pn < MAX_PATH && sn > 0 && sn + 13 < MAX_PATH, "module paths");
+    wstring realPath = wstring(sysPath) + L"\\version.dll";
+    check(_wcsicmp(proxyPath, realPath.c_str()) != 0, "proxy loaded from app dir");
+    HMODULE realMod = GetModuleHandleW(realPath.c_str());
+    check(realMod != nullptr && realMod != proxy, "distinct system version.dll");
+}
+
+static bool waitForPatch(const BYTE *address, DWORD timeoutMs, const char *label) {
+    DWORD start = GetTickCount();
+    while (GetTickCount() - start <= timeoutMs) {
+        if (*address == 0xe9) {
+            printf("%s ready in %lu ms\n", label,
+                   static_cast<unsigned long>(GetTickCount() - start));
+            return true;
+        }
+        Sleep(1);
+    }
+    return false;
+}
+
 int wmain(int argc, wchar_t **argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc != 3 && argc != 4)
         return 2;
     check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "COM");
-    loadLibraries(argv[1]);
-    const bool fixed = argc == 4;
-    if (fixed) {
-        auto dll = LoadLibraryExW(argv[3], nullptr,
-                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-        check(dll != nullptr, "load DLL");
-        auto initialize = reinterpret_cast<BOOL (*)()>(GetProcAddress(dll, "InitializeImages"));
-        check(initialize && initialize() && initialize(), "initialize DLL");
-    }
+    const wstring bin = argv[1];
     const wstring dir = argv[2];
+    const wstring arg3 = argc == 4 ? argv[3] : L"";
+
+    bool fixed = false;
+    if (arg3.rfind(L"proxy-early:", 0) == 0) {
+        // 模拟 QQ.exe 启动顺序：先由应用目录加载 version.dll，再分阶段加载图片模块。
+        wstring proxySpec = arg3.substr(12);
+        HMODULE proxy = LoadLibraryW(proxySpec.c_str());
+        check(proxy != nullptr, "load proxy early");
+        verifyVersionForwarding(proxy, bin + L"\\QQ.exe");
+        HMODULE ark = LoadLibraryExW((bin + L"\\arkImage.dll").c_str(), nullptr,
+                                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        HMODULE ximg = LoadLibraryExW((bin + L"\\xImage.dll").c_str(), nullptr,
+                                      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        check(ark && ximg, "staged load arkImage/xImage");
+        auto arkRead = reinterpret_cast<const BYTE *>(GetProcAddress(ark, "arkReadImageInfo"));
+        check(arkRead && waitForPatch(arkRead, 2000, "proxy-early webp"), "proxy-early webp hook");
+        loadLibraries(bin);
+        auto afBase = reinterpret_cast<const BYTE *>(af);
+        check(waitForPatch(afBase + 0x11fda1, 2000, "proxy-early replacement"),
+              "proxy-early replacement hook");
+        fixed = true;
+    } else if (arg3.rfind(L"proxy-late:", 0) == 0) {
+        loadLibraries(bin);
+        wstring proxySpec = arg3.substr(11);
+        HMODULE proxy = LoadLibraryW(proxySpec.c_str());
+        check(proxy != nullptr, "load proxy late");
+        verifyVersionForwarding(proxy, bin + L"\\QQ.exe");
+        auto afBase = reinterpret_cast<const BYTE *>(af);
+        check(waitForPatch(afBase + 0x11fda1, 2000, "proxy-late replacement"),
+              "proxy-late replacement hook");
+        fixed = true;
+    } else if (arg3.rfind(L"proxy-guard:", 0) == 0) {
+        // 非 QQ.exe 进程且未设置测试环境变量：应只透传 version.dll，不安装任何钩子。
+        wstring proxySpec = arg3.substr(12);
+        HMODULE proxy = LoadLibraryW(proxySpec.c_str());
+        check(proxy != nullptr, "load proxy guard");
+        verifyVersionForwarding(proxy, bin + L"\\QQ.exe");
+        loadLibraries(bin);
+        Sleep(100);
+        check(!viewerAccepts((dir + L"\\sample.webp").c_str()), "proxy-guard must not hook");
+        fixed = false;
+    } else {
+        loadLibraries(bin);
+        fixed = argc == 4;
+        if (fixed) {
+            auto dll = LoadLibraryExW(arg3.c_str(), nullptr,
+                                      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+            check(dll != nullptr, "load DLL");
+            auto initialize = reinterpret_cast<BOOL (*)()>(GetProcAddress(dll, "InitializeImages"));
+            check(initialize && initialize() && initialize(), "initialize DLL");
+        }
+    }
     const wstring root = L"OSRoot:" + dir;
     unsigned png = 0;
     for (const wstring name : {L"sample.jpg", L"sample.png", L"png.jpg", L"sample.gif", L"sample.webp",

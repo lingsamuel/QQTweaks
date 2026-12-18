@@ -5,8 +5,11 @@ MINHOOK ?= $(HOME)/RefProjects/minhook-v1.3.4
 CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -Wno-cast-function-type -static -s
 export TMPDIR := $(CURDIR)/build
 
+MINHOOK_OBJS := build/hook.o build/buffer.o build/trampoline.o build/hde/hde32.o
+IMAGE_SRCS := src/webp.cpp src/replacement.cpp src/replacement.S
+
 .PHONY: all
-all: build/image-probe.exe build/QQTweaks.dll
+all: build/image-probe.exe build/QQTweaks.dll build/version.dll
 
 build/image-probe.exe: tests/image-probe.cpp tests/replacement.h | build
 	$(CXX) $(CXXFLAGS) -municode $< -o $@ -lole32 -loleaut32
@@ -14,8 +17,12 @@ build/image-probe.exe: tests/image-probe.cpp tests/replacement.h | build
 build/%.o: $(MINHOOK)/src/%.c | build
 	$(CC) -O2 -c $< -o $@
 
-build/QQTweaks.dll: src/install.cpp src/webp.cpp src/replacement.cpp src/replacement.S src/images.h build/hook.o build/buffer.o build/trampoline.o build/hde/hde32.o
+build/QQTweaks.dll: src/install.cpp $(IMAGE_SRCS) src/images.h $(MINHOOK_OBJS)
 	$(CXX) $(CXXFLAGS) -shared -mstackrealign -I$(MINHOOK)/include $(filter %.cpp %.S %.o,$^) -o $@ -lole32 -lwindowscodecs -luuid
+	cp $(MINHOOK)/LICENSE.txt build/MinHook-LICENSE.txt
+
+build/version.dll: src/install.cpp src/version_proxy.cpp src/version_proxy.S src/version.def $(IMAGE_SRCS) src/images.h $(MINHOOK_OBJS)
+	$(CXX) $(CXXFLAGS) -DQQTWEAKS_PROXY -shared -mstackrealign -I$(MINHOOK)/include $(filter %.cpp %.S %.def %.o,$^) -o $@ -lole32 -lwindowscodecs -luuid
 	cp $(MINHOOK)/LICENSE.txt build/MinHook-LICENSE.txt
 
 build:

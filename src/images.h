@@ -6,3 +6,12 @@
 static_assert(sizeof(void *) == 4);
 bool prepareWebP(HMODULE ark, HMODULE ximage);
 bool prepareReplacement(HMODULE af);
+
+enum class InstallProgress {
+    Waiting,
+    Installed,
+    Mismatch,
+};
+
+bool matchesModule(HMODULE module, DWORD timestamp, DWORD size);
+InstallProgress tryInstallAvailableImages();

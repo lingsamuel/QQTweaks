@@ -1,6 +1,43 @@
 #include "images.h"
 
-static bool matches(HMODULE module, DWORD timestamp, DWORD size) {
+namespace {
+SRWLOCK installLock = SRWLOCK_INIT;
+bool mhInitialized = false;
+bool pinned = false;
+bool webpInstalled = false;
+bool replacementInstalled = false;
+bool installFailed = false;
+
+bool ensureMinHook() {
+    if (mhInitialized)
+        return true;
+    if (MH_Initialize() != MH_OK)
+        return false;
+    mhInitialized = true;
+    return true;
+}
+
+bool ensurePinned() {
+    if (pinned)
+        return true;
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            reinterpret_cast<LPCWSTR>(&ensurePinned), &self))
+        return false;
+    pinned = true;
+    return true;
+}
+
+void markFailed() {
+    installFailed = true;
+    if (!webpInstalled && !replacementInstalled && mhInitialized) {
+        MH_Uninitialize();
+        mhInitialized = false;
+    }
+}
+} // namespace
+
+bool matchesModule(HMODULE module, DWORD timestamp, DWORD size) {
     if (!module)
         return false;
     auto base = reinterpret_cast<const BYTE *>(module);
@@ -9,30 +46,67 @@ static bool matches(HMODULE module, DWORD timestamp, DWORD size) {
     return pe->FileHeader.TimeDateStamp == timestamp && pe->OptionalHeader.SizeOfImage == size;
 }
 
-static BOOL CALLBACK initialize(PINIT_ONCE, void *, void **) {
+// 按已就绪的目标模块分阶段安装并启用钩子。任一目标模块版本不匹配时立即停止。
+InstallProgress tryInstallAvailableImages() {
+    AcquireSRWLockExclusive(&installLock);
+    struct Unlock {
+        ~Unlock() {
+            ReleaseSRWLockExclusive(&installLock);
+        }
+    } unlock;
+
+    if (installFailed)
+        return InstallProgress::Mismatch;
+    if (webpInstalled && replacementInstalled)
+        return InstallProgress::Installed;
+
     auto af = GetModuleHandleW(L"AFCtrl.dll");
     auto ark = GetModuleHandleW(L"arkImage.dll");
     auto ximage = GetModuleHandleW(L"xImage.dll");
-    if (!matches(af, 0x678f6b2a, 0x48f000) || !matches(ark, 0x678f6b2a, 0x12000) ||
-        !matches(ximage, 0x678f6b31, 0x3b000))
-        return FALSE;
-    if (MH_Initialize() != MH_OK)
-        return FALSE;
-
-    // MinHook 静态链接，只操作本 DLL 创建的入口。宿主在加载图片前调用。
-    HMODULE self;
-    if (!prepareWebP(ark, ximage) || !prepareReplacement(af) ||
-        !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                            reinterpret_cast<LPCWSTR>(&initialize), &self) ||
-        MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
-        MH_Uninitialize();
-        return FALSE;
+    if ((af && !matchesModule(af, 0x678f6b2a, 0x48f000)) ||
+        (ark && !matchesModule(ark, 0x678f6b2a, 0x12000)) ||
+        (ximage && !matchesModule(ximage, 0x678f6b31, 0x3b000))) {
+        markFailed();
+        return InstallProgress::Mismatch;
     }
-    return TRUE;
+
+    bool addWebp = false;
+    if (!webpInstalled && ark && ximage) {
+        if (!ensureMinHook() || !ensurePinned() || !prepareWebP(ark, ximage)) {
+            markFailed();
+            return InstallProgress::Mismatch;
+        }
+        addWebp = true;
+    }
+
+    bool addReplacement = false;
+    if (!replacementInstalled && af && GetModuleHandleW(L"Common.dll") &&
+        GetModuleHandleW(L"GF.dll") && GetModuleHandleW(L"xGraphic32.dll")) {
+        if (!ensureMinHook() || !ensurePinned() || !prepareReplacement(af)) {
+            markFailed();
+            return InstallProgress::Mismatch;
+        }
+        addReplacement = true;
+    }
+
+    if ((addWebp || addReplacement) && MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
+        markFailed();
+        return InstallProgress::Mismatch;
+    }
+    if (addWebp)
+        webpInstalled = true;
+    if (addReplacement)
+        replacementInstalled = true;
+    return (webpInstalled && replacementInstalled) ? InstallProgress::Installed
+                                                   : InstallProgress::Waiting;
 }
 
-// 进程内显式接入。入口生效后保持模块驻留，避免解码中的回调悬空。
+#ifndef QQTWEAKS_PROXY
+// 进程内显式接入。要求全部目标图片模块均已加载，避免半初始化状态。
 extern "C" __declspec(dllexport) BOOL __cdecl InitializeImages() {
-    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
-    return InitOnceExecuteOnce(&once, initialize, nullptr, nullptr);
+    if (!GetModuleHandleW(L"AFCtrl.dll") || !GetModuleHandleW(L"arkImage.dll") ||
+        !GetModuleHandleW(L"xImage.dll"))
+        return FALSE;
+    return tryInstallAvailableImages() == InstallProgress::Installed;
 }
+#endif

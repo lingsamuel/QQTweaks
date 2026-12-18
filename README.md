@@ -12,7 +12,7 @@
 | 嵌套记录滚动卡顿 | 一格滚轮后主线程消耗约 156–203 ms CPU 时间，出现多轮临时内存增长 | 嵌套层数的独立影响，减少动画帧能改善多少 |
 | 截图全黑 | 一条截图路径在 `BitBlt` 失败后仍返回成功 | 当时失败的具体环节，以及与记录窗口空白是否同因 |
 
-[2026-12-19 调查记录](docs/research/2026-12-19/README.md) 包括环境、测量数据、模块定位、反例和后续验证方案。[图片兼容 DLL](docs/image-fixes.md) 目前仅由隔离测试程序显式加载，未安装到日用 QQ。
+[2026-12-19 调查记录](docs/research/2026-12-19/README.md) 包括环境、测量数据、模块定位、反例和后续验证方案。[图片兼容修复](docs/image-fixes.md) 同时构建显式测试用 `build/QQTweaks.dll` 与单文件代理 `build/version.dll`，均只在仓库内完成隔离验证，未自动安装到日用 QQ。
 
 ## 复现实验
 
@@ -20,15 +20,16 @@
 
 ### 回放原生图片控件
 
-需要 GNU Make、MinGW-w64 i686 和 MinHook v1.3.4 源码。默认使用 `~/RefProjects/minhook-v1.3.4`，可通过 `make MINHOOK=源码目录` 指定。构建产物在 `build/`。第二次运行加入 `-WithFix`，仅在测试进程内调用 `QQTweaks.dll` 的 `InitializeImages`。
+需要 GNU Make、MinGW-w64 i686 和 MinHook v1.3.4 源码。默认使用 `~/RefProjects/minhook-v1.3.4`，可通过 `make MINHOOK=源码目录` 指定。构建产物在 `build/`（包含 `image-probe.exe`、`QQTweaks.dll` 与 `version.dll`）。第二次运行加入 `-WithFix`，仅在测试进程内调用 `QQTweaks.dll` 的 `InitializeImages`；第三条命令隔离验证 `version.dll` 代理的导出转发、进程门控与分阶段自动接入。
 
 ```sh
 make -j4
 /mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQImageControls.ps1' -BinDir 'D:\Tencent\QQ\Bin'
 /mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQImageControls.ps1' -BinDir 'D:\Tencent\QQ\Bin' -WithFix
+/mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQVersionProxy.ps1' -BinDir 'D:\Tencent\QQ\Bin'
 ```
 
-脚本核对 AFCtrl 指纹，在仓库内生成合成样本，检查运行前后文件名及内容一致。无开关时断言原始故障，带开关时检查修复结果。宿主模拟会话和窗口服务，不启动 QQ。详见[实验范围](docs/image-fixes.md)。
+脚本核对 AFCtrl 指纹，在仓库内生成合成样本，检查运行前后文件名及内容一致。无开关时断言原始故障，带开关与代理验证时检查修复结果。宿主模拟会话和窗口服务，不启动 QQ。如需手工试用代理，全部退出 QQ 后将 `build/version.dll` 复制到 `D:\Tencent\QQ\Bin\version.dll` 即可，退出 QQ 并删除该文件即还原。详见[实验范围](docs/image-fixes.md)。
 
 ### 查看进程资源
 
