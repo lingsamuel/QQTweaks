@@ -33,6 +33,15 @@ struct Embedded {
     int draws = 0, layouts = 0, effects = 0;
     RECT layout{}, visible{};
     SIZE size{};
+    void *decoration = nullptr;
+    bool backgroundOnly = false;
+
+    // 这两组原生回调只使用画布和矩形。使用实际虚表，避免用空替身
+    // 漏掉画在合成画布上的圆角描边，或把另一组四角处理误判为可裁剪。
+    void decorate(DWORD vtableRva) {
+        decoration = reinterpret_cast<BYTE *>(af) + vtableRva;
+        object[0x194 / 4] = &decoration;
+    }
 
     static HRESULT WINAPI notify(Embedded *) { return S_OK; }
     static HRESULT WINAPI position(Embedded *self, RECT r) {
@@ -56,6 +65,15 @@ struct Embedded {
                   r.bottom == area.bottom - area.top - 12,
               "original content extent");
 
+        // 深度对照增加的两层只合成父背景，固定纹理、色条和可见像素。
+        if (!self->backgroundOnly)
+            pattern(canvas, dc, r);
+        if (self->child)
+            self->child->render(dc);
+        return S_OK;
+    }
+
+    static void pattern(Canvas canvas, HDC dc, RECT r) {
         // 非均匀纹理能暴露把可见段拉伸到整图，以及 xGraphic 与 GDI 原点不一致。
         RECT source{0, 0, 48, 48}, edges{6, 6, 6, 6};
         check(grid(canvas, &r, texture, &source, &edges, 0, 0, 255, 0, 1.5f, 0), "grid draw");
@@ -64,9 +82,6 @@ struct Embedded {
             fill(canvas, 0x80305092, &bar);
             PatBlt(dc, 42, y + 22, 23, 9, WHITENESS);
         }
-        if (self->child)
-            self->child->render(dc);
-        return S_OK;
     }
 
     Embedded(RECT box, bool triple, Embedded *nested = nullptr) : bounds(box), child(nested) {
@@ -88,13 +103,15 @@ struct Embedded {
         check(GetWindowOrgEx(dc, &origin), "window origin");
         RECT expected = bounds;
         InflateRect(&expected, -6, -6);
-        OffsetRect(&expected, -origin.x, -origin.y);
+        // 宿主标志置位时 QQ 从容器取偏移。这里没有提供容器，偏移为零。
+        if (!object[0x4c / 4])
+            OffsetRect(&expected, -origin.x, -origin.y);
         entry<void (*)(RECT *)>("GF", "?UnscaleRECT@DPI@GF@Util@@YAXPAUtagRECT@@@Z")(&expected);
         auto draw = reinterpret_cast<HRESULT(__thiscall *)(void *, HDC, const RECT *)>(
             reinterpret_cast<BYTE *>(af) + 0x16ebca);
         check(draw(object, dc, &bounds) == S_OK && !object[0x160 / 4], "embedded draw lifecycle");
         check(draws == 1 && layouts == 1 && EqualRect(&layout, &expected), "embedded layout and calls");
-        check(effects == (object[0x194 / 4] ? 3 : 0), "decoration callbacks");
+        check(effects == (object[0x194 / 4] == this ? 3 : 0), "decoration callbacks");
     }
 };
 
@@ -149,6 +166,9 @@ static RECT expectedClip(RECT parent, const RECT &box, bool cropped) {
 
 static void verifyExtent(const Embedded &frame, RECT region, bool cropped) {
     RECT expected = expectedClip(region, frame.bounds, cropped);
+    if (frame.size.cx != expected.right - expected.left || frame.size.cy != expected.bottom - expected.top)
+        fprintf(stderr, "child expected %ldx%ld, got %ldx%ld\n", expected.right - expected.left,
+                expected.bottom - expected.top, frame.size.cx, frame.size.cy);
     check(EqualRect(&expected, &frame.visible) &&
               frame.size.cx == expected.right - expected.left &&
               frame.size.cy == expected.bottom - expected.top,
@@ -186,21 +206,45 @@ static void compare(Embedded &frame, bool cropped, std::initializer_list<RECT> v
     }
 }
 
-// 采用研究回放的同一组位置，统计原生入口到回写完成的耗时。
+constexpr int deepOffsets[] = {8799, 8682};
+
+// 采用研究回放的位置或深层窗口实测的两次可见交集，统计原生入口到回写完成的耗时。
 // 不对机器速度作断言，性能回归由实际子画布范围和像素检查捕获。
-static void measureTall(Embedded &frame, bool fixed) {
+static void measureTall(Embedded &frame, bool fixed, bool deep = false) {
     double times[10];
-    int i = 0;
     DWORD before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
-    for (int top : {437, 453, 468, 495, 506, 525, 533, 545, 552, 554}) {
-        RECT region{0, top, 791, top + 1200};
-        render(frame, region, nullptr, &times[i++]);
+    constexpr int offsets[] = {437, 453, 468, 495, 506, 525, 533, 545, 552, 554};
+    for (int i = 0; i < 10; ++i) {
+        int top = deep ? deepOffsets[i % 2] : offsets[i];
+        RECT region{0, top, 791, top + (deep ? 1129 : 1200)};
+        render(frame, region, nullptr, &times[i]);
         verifyExtent(frame, region, fixed);
     }
     check(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) == before, "GDI object count");
     std::sort(times, times + 10);
-    printf("scroll tall content %ldx%ld, 10 updates median %.3f ms\n",
-           frame.size.cx, frame.size.cy, (times[4] + times[5]) / 2);
+    const char *name = deep ? (frame.child ? "border+2" : "border") : "tall";
+    printf("scroll %s content %ldx%ld, 10 updates median %.3f ms\n",
+           name, frame.size.cx, frame.size.cy, (times[4] + times[5]) / 2);
+}
+
+// 让两张嵌套内框都覆盖同一纵向视口。位置和深度为实验构造，不重放聊天内容。
+static void compareDepth(Embedded &deep, bool fixed) {
+    Embedded inner({76, 500, 516, 4732}, false);
+    Embedded middle({76, 7200, 690, 12443}, false, &inner);
+    middle.backgroundOnly = inner.backgroundOnly = true;
+    middle.decorate(0x2c94bc);
+    inner.decorate(0x2c94bc);
+    for (int top : deepOffsets) {
+        RECT region{0, top, 791, top + 1129};
+        auto baseline = render(deep, region);
+        deep.child = &middle;
+        check(baseline == render(deep, region), "depth control pixels");
+        verifyExtent(deep, region, fixed);
+        deep.child = nullptr;
+    }
+    deep.child = &middle;
+    measureTall(deep, fixed, true);
+    deep.child = nullptr;
 }
 } // namespace scroll
 
@@ -236,6 +280,29 @@ static void testScroll(bool fixed) {
     compare(small, false, {{0, 91, 285, 281}});
     small.object[0x78 / 4] = nullptr;
     small.object[0x194 / 4] = &small;
+    compare(small, false, {{0, 91, 285, 281}});
+    small.decorate(0x2c9514);
+    compare(small, false, {{0, 91, 285, 281}});
+
+    Embedded deep({0, 0, 791, 20939}, true);
+    deep.object[0x4c / 4] = deep.object[0x154 / 4] = reinterpret_cast<void *>(1);
+    deep.decorate(0x2c94bc);
+    measureTall(deep, fixed, true);
+    compare(deep, fixed, {{0, 8799, 791, 9928}, {0, 8682, 791, 9811},
+                          {0, 0, 791, 1129}, {0, 19810, 791, 20939}});
+    compareDepth(deep, fixed);
+    Embedded third({76, 604, 516, 891}, true);
+    third.decorate(0x2c94bc);
+    nested.child = &third;
+    nested.decorate(0x2c94bc);
+    parent.decorate(0x2c94bc);
+    compare(parent, fixed, {{0, 0, 791, 1200}, {198, 806, 521, 943}, {0, 918, 791, 2118}});
+    small.object[0x194 / 4] = nullptr;
+    auto plain = render(small, small.bounds);
+    small.decorate(0x2c94bc);
+    check(plain != render(small, small.bounds), "native border draws pixels");
+    compare(small, fixed, {{0, 91, 285, 281}}, &dirty);
+    small.object[0x78 / 4] = reinterpret_cast<void *>(1);
     compare(small, false, {{0, 91, 285, 281}});
     entry<void (*)(void *)>("xGraphic32", "ReleaseTexture")(texture);
     destroy(tile);

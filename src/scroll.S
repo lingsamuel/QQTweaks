@@ -24,3 +24,20 @@ _\name:
 
 paint paintThree
 paint paintTwo
+
+# 16F0C2，eax 指向装饰虚表，ecx 是接口。内置描边要看到原始四条边
+# 在临时画布上的位置。左右各减局部外框的 left，上下各减 top。
+# 整图时所得矩形仍为 (0, 0, w, h)。其他装饰沿用 QQ 准备的参数。
+.globl _positionBorder
+_positionBorder:
+    movl 0x14(%eax), %edx
+    cmpl _roundBorder, %edx
+    jne 1f
+    movl 0xc(%ebp), %edx
+    movdqu (%edx), %xmm0
+    movq -0x34(%ebp), %xmm1
+    punpcklqdq %xmm1, %xmm1
+    psubd %xmm1, %xmm0
+    movdqu %xmm0, -0x14(%ebp)
+1:
+    jmp *_positionBorderOriginal
