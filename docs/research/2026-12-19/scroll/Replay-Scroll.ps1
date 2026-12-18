@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [string]$BinDir
+    [string]$BinDir,
+    [switch]$CompareHeight
 )
 $ErrorActionPreference = 'Stop'
 if ([IntPtr]::Size -ne 4) {
@@ -92,6 +93,7 @@ public static class SurfaceTest
     }
 
     const int W = 960, H = 1200;
+    static int outerHeight = 2384;
     static int screen, texture, depth;
     static bool crop, clip, reuse;
     static int[,] saved = new int[2, 3];
@@ -136,7 +138,7 @@ public static class SurfaceTest
     // 缩小存储时保留原目标矩形和采样比例，只改变原点，防止把整张图缩到视口。
     static void Layer(int parent, int layer, int x, int y, int scroll)
     {
-        int w = layer == 0 ? 791 : 614, h = layer == 0 ? 2384 : 1907;
+        int w = layer == 0 ? 791 : 614, h = layer == 0 ? outerHeight : 1907;
         if (layer >= depth)
         {
             Panel(parent, layer, x + 6, y + 6, w - 12, h - 12, scroll);
@@ -217,7 +219,7 @@ public static class SurfaceTest
     }
 
     // 一次运行依次完成所有组，任何像素不同都停止计时并报告坐标。
-    public static void Run()
+    public static void Run(bool compareHeight)
     {
         screen = NewCanvas(W, H);
         int tile = NewCanvas(48, 48);
@@ -225,7 +227,8 @@ public static class SurfaceTest
         {
             Rect box = new Rect(0, 0, 48, 48);
             Check(FillSolidRect(tile, 0xff4080a0, ref box) != 0);
-            Rect stripe = new Rect(8, 8, 40, 26);
+            // 高度对照只改变最外层画布高度。纹理沿纵向保持一致，两种高度共用同一份像素基准。
+            Rect stripe = compareHeight ? new Rect(8, 0, 40, 48) : new Rect(8, 8, 40, 26);
             Check(FillSolidRect(tile, 0xffef1739, ref stripe) != 0);
             texture = GetTexture(tile);
             Check(texture != 0);
@@ -242,14 +245,18 @@ public static class SurfaceTest
                 Check(reference[i][123 * W + 5] == unchecked((int)0xfff6f4f1));
                 Check(reference[i][123 * W + 100] != reference[i][123 * W + 5]);
             }
-            Console.WriteLine("depth,mode,pass,step,offset,new_bytes,total_ms,create_ms,grid_ms");
+            string prefix = compareHeight ? "outer_height," : "";
+            Console.WriteLine(prefix + "depth,mode,pass,step,offset,new_bytes,total_ms,create_ms,grid_ms");
             // 每轮轮换顺序，各组只在本轮内复用画布。
             int groups = 1 + 2 * (modes.Length - 1);
             for (int pass = 0; pass < 3; pass++)
                 for (int k = 0; k < groups; k++)
                 {
                     int slot = (k + 4 * pass) % groups;
-                    int d = slot == 0 ? 0 : 1 + (slot - 1) % 2;
+                    // 默认成对比较一层与两层。高度对照固定一层，按窗口 A、C 的实测高度配对。
+                    int d = slot == 0 ? 0 : (compareHeight ? 1 : 1 + (slot - 1) % 2);
+                    outerHeight = compareHeight && slot > 0 && slot % 2 == 0 ? 11762 : 2384;
+                    prefix = compareHeight ? outerHeight + "," : "";
                     string m = modes[(slot + 1) / 2];
                     Select(d, m);
                     // 预热并逐像素核对。读取的都是独立进程创建的合成画布。
@@ -267,7 +274,7 @@ public static class SurfaceTest
                     {
                         long ticks = Render(offsets[i]);
                         double scale = 1000.0 / Stopwatch.Frequency;
-                        Console.WriteLine(String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        Console.WriteLine(prefix + String.Format(System.Globalization.CultureInfo.InvariantCulture,
                                                         "{0},{1},{2},{3},{4},{5},{6:F4},{7:F4},{8:F4}", d, m,
                                                         pass, i, offsets[i], bytes, ticks * scale,
                                                         creation * scale, grid * scale));
@@ -288,4 +295,4 @@ public static class SurfaceTest
 '@
 Add-Type -TypeDefinition $source
 [SurfaceTest]::Load((Resolve-Path -LiteralPath $BinDir).ProviderPath)
-[SurfaceTest]::Run()
+[SurfaceTest]::Run($CompareHeight.IsPresent)
