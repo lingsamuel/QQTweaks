@@ -52,6 +52,8 @@ namespace QQTweaks {
         private static extern void Destroy(IntPtr self);
         [DllImport("xImage.dll", CallingConvention=CallingConvention.ThisCall, ExactSpelling=true, EntryPoint="?Decode@CxImage@@QAE_NPAEKK@Z")]
         private static extern byte Decode(IntPtr self, byte[] data, uint length, uint type);
+        [DllImport("xImage.dll", CallingConvention=CallingConvention.ThisCall, ExactSpelling=true, CharSet=CharSet.Unicode, EntryPoint="?Load@CxImage@@QAE_NPB_WK@Z")]
+        private static extern byte LoadFile(IntPtr self, string path, uint type);
         [DllImport("xImage.dll", CallingConvention=CallingConvention.ThisCall, ExactSpelling=true, EntryPoint="?IsValid@CxImage@@QBE_NXZ")]
         private static extern byte IsValid(IntPtr self);
         [DllImport("xImage.dll", CallingConvention=CallingConvention.ThisCall, ExactSpelling=true, EntryPoint="?GetWidth@CxImage@@QBEKXZ")]
@@ -76,13 +78,23 @@ namespace QQTweaks {
             } finally { cfileStubDelete(file); }
         }
 
-        // 为不透明的 CxImage 对象预留和原实验相同的独立空间。像素由库自己分配。
+        // 分开测字节解码和文件加载，避免把扩展名的影响归结为图片内容。
         public static bool ReadPixels(byte[] data, out uint width, out uint height) {
+            return CheckImage(image => Decode(image, data, (uint)data.Length, 0), out width, out height);
+        }
+
+        public static bool ReadFile(string path, out uint width, out uint height) {
+            return CheckImage(image => LoadFile(image, path, 0), out width, out height);
+        }
+
+        // 两种入口各用新的 CxImage 对象，避免上一次解码的结果干扰本次测量。
+        // 为不透明的 CxImage 对象预留和原实验相同的独立空间。像素由库自己分配。
+        private static bool CheckImage(Func<IntPtr, byte> read, out uint width, out uint height) {
             var image = Marshal.AllocHGlobal(65536);
             try {
                 Init(image, 0);
                 try {
-                    bool decoded = Decode(image, data, (uint)data.Length, 0) != 0;
+                    bool decoded = read(image) != 0;
                     bool valid = IsValid(image) != 0;
                     width = Width(image);
                     height = Height(image);
@@ -119,6 +131,8 @@ try {
         $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create([Windows.Media.Imaging.BitmapSource]$decoder.Frames[0]))
         $encoder.Save($target)
         $samples.png = [Convert]::ToBase64String($target.ToArray())
+        # 群聊中观察到扩展名为 .jpg 的 PNG 缩略图，复用同一份字节做对照。
+        $samples['png-as-jpg'] = $samples.png
     } finally {
         $stream.Dispose()
         $target.Dispose()
@@ -126,13 +140,16 @@ try {
 
     foreach ($format in $samples.Keys) {
         $bytes = [Convert]::FromBase64String($samples[$format])
-        $file = Join-Path $work "sample.$format"
+        $name = if ($format -eq 'png-as-jpg') { 'sample.jpg' } else { "sample.$format" }
+        $file = Join-Path $work $name
         try {
             [IO.File]::WriteAllBytes($file, $bytes)
             [int]$type = 0
             [uint32]$width = [uint32]$height = 0
+            [uint32]$fileWidth = [uint32]$fileHeight = 0
             $info = [QQTweaks.ImageProbe]::ReadInfo($file, [ref]$type)
             $pixels = [QQTweaks.ImageProbe]::ReadPixels($bytes, [ref]$width, [ref]$height)
+            $fromFile = [QQTweaks.ImageProbe]::ReadFile($file, [ref]$fileWidth, [ref]$fileHeight)
             [pscustomobject]@{
                 Format = $format
                 ArkType = $type
@@ -140,6 +157,9 @@ try {
                 XImageValid = $pixels
                 Width = $width
                 Height = $height
+                XImageFromFile = $fromFile
+                FileWidth = $fileWidth
+                FileHeight = $fileHeight
             }
         } finally {
             [IO.File]::Delete($file)

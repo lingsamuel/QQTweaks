@@ -7,6 +7,7 @@
 | 问题 | 已确认 | 仍待验证 |
 | --- | --- | --- |
 | 个别图片空白 | 同一份 WebP 经 QQ 两个原生接口读取失败，经 Windows 解码后转成 PNG 可读 | 消息实际走哪条解码路径，重启后恢复的图片是否属于另一类故障 |
+| 原消息显示红色感叹号，引用和搜索可打开 | [六图案例](docs/research/2026-12-19/README.md#原消息显示失败图标)中的六份候选缩略图均可按原路径解码 | 原消息是否保留了早先的失败状态，点击时实际打开的是哪项资源 |
 | 嵌套记录滚动卡顿 | 一格滚轮后主线程消耗约 156–203 ms CPU 时间，出现多轮临时内存增长 | 嵌套层数的独立影响，减少动画帧能改善多少 |
 | 截图全黑 | 一条截图路径在 `BitBlt` 失败后仍返回成功 | 当时失败的具体环节，以及与记录窗口空白是否同因 |
 
@@ -34,7 +35,9 @@ pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Measure
 /mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQImageDecode.ps1' -BinDir 'D:\Tencent\QQ\Bin'
 ```
 
-脚本通过 QQ 的非公开原生接口测试格式识别和像素解码。其调用约定及结构布局只在[本次样本](docs/research/2026-12-19/modules.sha256)上验证过。更换模块版本后应先核对接口，错误的布局可能导致测试进程退出。输出中 WebP 两列为 `False`、JPEG 和 PNG 为 `True` 表示复现了该版本的差异。
+脚本通过 QQ 的非公开原生接口测试格式识别和像素解码。其调用约定及结构布局只在[本次样本](docs/research/2026-12-19/modules.sha256)上验证过。更换模块版本后应先核对接口，错误的布局可能导致测试进程退出。
+
+对比 `ArkInfo`（图片信息）、`XImageValid`（字节解码）和 `XImageFromFile`（按路径加载）。当前版本对 WebP 三项均返回 `False`，对 JPEG、PNG 均返回 `True`。`png-as-jpg` 与 `png` 共用相同字节，只改变文件扩展名，预期均识别为 PNG 并解码为 16×16。
 
 ## 研究数据
 
