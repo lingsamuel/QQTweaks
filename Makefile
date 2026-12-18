@@ -14,8 +14,8 @@ build/image-probe.exe: tests/image-probe.cpp tests/replacement.h | build
 build/%.o: $(MINHOOK)/src/%.c | build
 	$(CC) -O2 -c $< -o $@
 
-build/QQTweaks.dll: src/install.cpp src/webp.cpp src/images.h build/hook.o build/buffer.o build/trampoline.o build/hde/hde32.o
-	$(CXX) $(CXXFLAGS) -shared -I$(MINHOOK)/include $(filter %.cpp %.o,$^) -o $@ -lole32 -lwindowscodecs -luuid
+build/QQTweaks.dll: src/install.cpp src/webp.cpp src/replacement.cpp src/replacement.S src/images.h build/hook.o build/buffer.o build/trampoline.o build/hde/hde32.o
+	$(CXX) $(CXXFLAGS) -shared -mstackrealign -I$(MINHOOK)/include $(filter %.cpp %.S %.o,$^) -o $@ -lole32 -lwindowscodecs -luuid
 	cp $(MINHOOK)/LICENSE.txt build/MinHook-LICENSE.txt
 
 build:

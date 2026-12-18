@@ -79,21 +79,35 @@ struct Picture {
         return static_cast<wchar_t *>(object[0x10c / 4]);
     }
 
-    // ShowImageViewer 以 0x40d 读取当前路径和 GUID。
-    wstring viewerPath() {
-        uintptr_t info[0x68 / 4]{};
-        auto base = reinterpret_cast<uintptr_t>(af);
-        reinterpret_cast<void(__thiscall *)(void *)>(base + 0x2b304)(info);
-        info[0] = 0x40d;
+    // 点击调用真正的 ShowImageViewer。宿主没有平台查看服务，记录服务查询前
+    // 它通过图片接口读取的文件和 GUID，格式检查在另一项测试中单独执行。
+    wstring clicked;
+    static HRESULT WINAPI observeRead(void **picture, uintptr_t *info) {
+        auto self =
+            reinterpret_cast<Picture *>(reinterpret_cast<BYTE *>(picture) - offsetof(Picture, object));
         using Read = HRESULT(WINAPI *)(void *, void *);
-        auto read = reinterpret_cast<Read>(static_cast<void **>(object[0])[4]);
-        check(SUCCEEDED(read(object, info)), "viewer data");
-        wstring path(reinterpret_cast<wchar_t *>(info[1]));
+        auto read = reinterpret_cast<Read>(reinterpret_cast<uintptr_t>(af) + 0x1724de);
+        HRESULT hr = read(picture, info);
+        check(SUCCEEDED(hr) && info[0] == 0x40d, "ShowImageViewer request");
+        self->clicked = reinterpret_cast<wchar_t *>(info[1]);
         GUID id{};
         memcpy(&id, &info[4], sizeof(id));
-        check(id == guid, "viewer GUID");
-        reinterpret_cast<void(__thiscall *)(void *)>(base + 0x2b5ec)(info);
-        return path;
+        check(id == self->guid, "viewer GUID");
+        return hr;
+    }
+    wstring viewerPath() {
+        void *observed[23];
+        auto original = object[0];
+        memcpy(observed, original, sizeof(observed));
+        observed[4] = reinterpret_cast<void *>(observeRead);
+        clicked.clear();
+        object[0] = observed;
+        auto click =
+            reinterpret_cast<HRESULT(WINAPI *)(void *)>(reinterpret_cast<uintptr_t>(af) + 0x172fec);
+        click(object + (0x70 - 0xc) / 4);
+        object[0] = original;
+        check(!clicked.empty(), "viewer click");
+        return clicked;
     }
 };
 
@@ -174,7 +188,8 @@ static void replace(Chat &chat, Picture &p, bool rich, const wstring &path, cons
 
 // 以每条消息的到达批次决定何时提交预览。回调时只传图片 GUID，
 // 同一聊天里连续六条单图消息的消息内下标均为零。
-static void sequence(const wstring &dir, bool rich, int perMessage, int start, int total, bool reverse) {
+static void sequence(const wstring &dir, bool rich, bool fixed, int perMessage, int start, int total,
+                     bool reverse) {
     Chat chat;
     auto stem = [&](int i) { return dir + L"\\" + std::to_wstring(i); };
     const wstring failure = dir + L"\\errorBmp.png";
@@ -202,10 +217,12 @@ static void sequence(const wstring &dir, bool rich, int perMessage, int start, i
     }
     for (int i = start; i < start + total; ++i) {
         auto &p = chat.pictures[i - start];
-        const bool lost = rich && i != 0;
+        const bool lost = !fixed && rich && i != 0;
         const auto expected = lost ? failure : stem(i) + (i ? L"_tmb.jpg" : L".jpg");
         const SIZE expectedSize = lost ? SIZE{16, 16} : i ? SIZE{1280, 720} : SIZE{3840, 2160};
-        check(p.viewerPath() == expected && p.available() == !lost && p.refreshes == 2, "replacement");
+        check(p.viewerPath() == expected && p.available() == !lost &&
+                  p.refreshes == (fixed && rich && i ? 1 : 2),
+              "replacement");
         check(p.size().cx == expectedSize.cx && p.size().cy == expectedSize.cy, "replacement size");
         check(p.originalUrl() == L"https://example.invalid/" + std::to_wstring(i),
               "original URL after replacement");
@@ -214,7 +231,7 @@ static void sequence(const wstring &dir, bool rich, int perMessage, int start, i
     puts("");
 }
 
-static void boundaryCases(const wstring &dir, bool rich) {
+static void boundaryCases(const wstring &dir, bool rich, bool fixed) {
     Chat chat;
     auto &p = chat.pictures.emplace_back(GUID{9, 0, 0, {}});
     const auto failure = dir + L"\\errorBmp.png";
@@ -225,23 +242,73 @@ static void boundaryCases(const wstring &dir, bool rich) {
     check(p.viewerPath() == failure && !p.available(), "no preview");
     replace(chat, p, rich, full, failure, 8);
     check(p.viewerPath() == full && p.available(), "retry after error");
+    auto afterFailure = [&](const wstring &placeholder, const char *stage) {
+        check(p.viewerPath() == (fixed ? full : placeholder) && p.available() == fixed, stage);
+        if (fixed)
+            check(p.size().cx == 3840 && p.size().cy == 2160, "full size retained");
+    };
     replace(chat, p, rich, missing, failure, 7);
-    check(p.viewerPath() == failure && !p.available(), "late failure");
+    afterFailure(failure, "late failure");
     replace(chat, p, rich, missing, failure, 7);
-    check(p.viewerPath() == failure && !p.available(), "duplicate failure");
+    afterFailure(failure, "duplicate failure");
     replace(chat, p, rich, full, failure, 8);
     check(p.viewerPath() == full && p.available(), "retry after late failure");
     replace(chat, p, rich, L"", failure, 7);
     check(p.viewerPath() == full && p.available(), "no explicit target");
     replace(chat, p, rich, missing, failure, 8, false);
-    check(p.viewerPath() == L"sysres:Misc\\GroupPicGet.png" && !p.available(), "non-original fallback");
+    afterFailure(L"sysres:Misc\\GroupPicGet.png", "non-original fallback");
     replace(chat, p, rich, full, failure, 8);
     p.object[0x108 / 4] = nullptr;
     replace(chat, p, rich, missing, failure, 7);
-    check(p.viewerPath() == L"sysres:Misc\\GroupPicGet.png" && !p.available(), "retry fallback");
+    afterFailure(L"sysres:Misc\\GroupPicGet.png", "retry fallback");
     replace(chat, p, rich, full, failure, 8);
     replace(chat, p, rich, bad, failure, 8);
-    check(p.viewerPath() == bad && p.available() && !p.size().cx && !p.size().cy,
+    check(p.viewerPath() == (fixed ? full : bad) && p.available() && p.size().cx == (fixed ? 3840 : 0),
           "existing but incomplete file");
-    printf("%s no-preview, retry, late, duplicate, incomplete\n", rich ? "ChatRichEdit" : "MsgCtrl");
+    replace(chat, p, rich, full, failure, 8);
+    replace(chat, p, rich, failure, failure, 7);
+    check(p.viewerPath() == (fixed ? full : failure), "explicit failure resource");
+    replace(chat, p, rich, full, failure, 8);
+    auto thumb = dir + L"\\0_tmb.jpg";
+    replace(chat, p, rich, thumb, failure, 1, false);
+    check(p.viewerPath() == (fixed ? full : thumb), "late thumbnail");
+
+    auto &q = chat.pictures.emplace_back(GUID{10, 0, 0, {}});
+    replace(chat, q, rich, thumb, failure, 1, false);
+    replace(chat, q, rich, missing, failure, 7);
+    check(q.viewerPath() == (fixed ? thumb : failure), "failed upgrade");
+    replace(chat, q, rich, full, failure, 8);
+    check(q.viewerPath() == full && q.available() && q.size().cx == 3840, "retry upgrade");
+    // 模拟查表后对象已复用，事件 GUID 与仍然显示的图片 GUID 不一致。
+    auto id = q.guid;
+    ++q.guid.Data1;
+    replace(chat, q, rich, dir + L"\\1_tmb.jpg", failure, 8);
+    if (fixed)
+        q.guid = id;
+    check(q.viewerPath() == (fixed ? full : dir + L"\\1_tmb.jpg"), "stale GUID");
+    for (const wchar_t *name : {L"sample.gif", L"sample.jpg", L"sample.png", L"sample.webp"}) {
+        if (!fixed && !wcscmp(name, L"sample.webp"))
+            continue;
+        auto next = dir + L"\\" + name;
+        replace(chat, q, rich, next, failure, 8);
+        check(q.viewerPath() == next && q.size().cx == 16 && q.available(), "supported replacement");
+    }
+    // 同一路径缺失、重试成功、随后文件移走。只对本次测试新建的副本操作。
+    auto &r = chat.pictures.emplace_back(GUID{12, 0, 0, {}});
+    const auto retry = dir + L"\\1.jpg";
+    const auto preview = dir + L"\\1_tmb.jpg";
+    replace(chat, r, rich, preview, failure, 1, false);
+    replace(chat, r, rich, retry, failure, 7);
+    check(r.viewerPath() == (rich && !fixed ? failure : preview), "missing before retry");
+    const auto native = retry.substr(wcslen(L"OSRoot:"));
+    check(CopyFileW(full.c_str() + wcslen(L"OSRoot:"), native.c_str(), TRUE), "create retry image");
+    replace(chat, r, rich, retry, failure, 8);
+    check(r.viewerPath() == retry && r.size().cx == 3840, "same path retry");
+    // LoadImage 的文件流由 8 秒定时器批量释放。独立宿主无消息循环，显式执行回调。
+    reinterpret_cast<TIMERPROC>(reinterpret_cast<uintptr_t>(af) + 0x179148)(nullptr, WM_TIMER, 0, 0);
+    check(DeleteFileW(native.c_str()), "remove retry image");
+    replace(chat, r, rich, preview, failure, 1, false);
+    check(r.viewerPath() == preview && r.size().cx == 1280, "thumbnail after full file removed");
+    printf("%s no-preview, retry, late, duplicate, incomplete, downgrade\n",
+           rich ? "ChatRichEdit" : "MsgCtrl");
 }

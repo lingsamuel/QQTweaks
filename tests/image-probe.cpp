@@ -51,23 +51,27 @@ static bool viewerAccepts(const wchar_t *path) {
     return entry<int (*)(void *)>("AFUtil", "?IsPicFormat@Misc@Util@@YAHVCTXStringW@@@Z")(txString(path));
 }
 
-// GF 通过 arkReadImageFrame 填充位图。检查输出像素，避免仅凭尺寸判断成功。
-static unsigned bitmap(const wchar_t *path) {
+// GF 的位图和绘制纹理都要能实际锁定并读回像素，避免仅凭尺寸判断成功。
+static unsigned firstPixel(const wchar_t *path, bool texture) {
     auto name = txString(path);
     auto create = entry<void *(*)(void **, bool, bool)>(
-        "GF", "?CreateBitmapFromFile@GF@Util@@YAPAUHGBITMAP__@@ABVCTXStringW@@_N1@Z");
-    auto bmp = create(&name, false, false);
+        "GF", texture ? "?CreateTextureFromFile@GF@Util@@YAPAUHGTEXTURE__@@ABVCTXStringW@@_N1@Z"
+                      : "?CreateBitmapFromFile@GF@Util@@YAPAUHGBITMAP__@@ABVCTXStringW@@_N1@Z");
+    auto image = create(&name, false, false);
     destroyString(&name);
-    if (!bmp)
+    if (!image)
         return 0;
     uintptr_t bits[8]{};
+    auto lock = entry<int (*)(void *, void *, void *)>("xGraphic32", texture ? "LockTextureBitsEx"
+                                                                             : "LockBitmapBitsEx");
+    check(lock(image, bits, nullptr) && bits[1] == 16 && bits[2] == 16 && bits[5], "GF lock");
     unsigned pixel = 0;
-    if (entry<int (*)(void *, void *, void *)>("xGraphic32", "LockBitmapBitsEx")(bmp, bits, nullptr)) {
-        check(bits[1] == 16 && bits[2] == 16 && bits[5], "GF bitmap");
-        memcpy(&pixel, reinterpret_cast<void *>(bits[5]), bits[3] == 64 ? 4 : 3);
-        entry<void (*)(void *)>("xGraphic32", "UnlockBitmapBits")(bmp);
-    }
-    entry<void (*)(void *)>("xGraphic32", "DeleteBitmap")(bmp);
+    memcpy(&pixel, reinterpret_cast<void *>(bits[5]), bits[3] == 64 ? 4 : 3);
+    if (texture)
+        entry<void (*)(void *, int)>("xGraphic32", "UnlockTextureBits")(image, 0);
+    else
+        entry<void (*)(void *)>("xGraphic32", "UnlockBitmapBits")(image);
+    entry<void (*)(void *)>("xGraphic32", texture ? "DeleteTexture" : "DeleteBitmap")(image);
     return pixel;
 }
 
@@ -107,20 +111,23 @@ int wmain(int argc, wchar_t **argv) {
     for (const wstring name : {L"sample.jpg", L"sample.png", L"png.jpg", L"sample.gif", L"sample.webp",
                                L"alpha.jpg", L"anim.webp", L"broken.webp"}) {
         auto path = dir + L"\\" + name;
-        auto size = Picture(GUID{}).loadPreview((L"OSRoot:" + path).c_str());
+        Picture picture(GUID{});
+        auto size = picture.loadPreview((L"OSRoot:" + path).c_str());
+        check(picture.viewerPath() == L"OSRoot:" + path, "click target");
         bool viewer = viewerAccepts(path.c_str());
-        unsigned pixel = bitmap(path.c_str());
+        unsigned pixel = firstPixel(path.c_str(), false);
+        unsigned texture = firstPixel(path.c_str(), true);
         auto cx = cxPreview(L"OSRoot:" + path);
-        printf("%ls preview=%ldx%ld viewer=%d pixel=%08x cx=%ldx%ld\n", name.c_str(), size.cx, size.cy,
-               viewer, pixel, cx.cx, cx.cy);
+        printf("%ls preview=%ldx%ld viewer=%d pixel=%08x texture=%08x cx=%ldx%ld\n", name.c_str(),
+               size.cx, size.cy, viewer, pixel, texture, cx.cx, cx.cy);
         check(cx.cx == size.cx && cx.cy == size.cy, "AFCtrl CxFile");
         if (name == L"anim.webp" || name == L"broken.webp" ||
             (!fixed && (name == L"sample.webp" || name == L"alpha.jpg"))) {
-            check(!size.cx && !size.cy && !viewer && !pixel, "original WebP failure");
+            check(!size.cx && !size.cy && !viewer && !pixel && !texture, "original WebP failure");
         } else {
             check(size.cx == 16 && size.cy == 16 && viewer, "readable sample");
             if (name != L"sample.gif")
-                check(pixel != 0, "static bitmap");
+                check(pixel != 0 && texture == pixel, "static bitmap and texture");
             if (name == L"alpha.jpg")
                 check(pixel == 0x7fad0ed1, "VP8L alpha");
             if (name == L"sample.png")
@@ -130,12 +137,12 @@ int wmain(int argc, wchar_t **argv) {
         }
     }
     for (bool rich : {true, false}) {
-        sequence(root, rich, 6, 0, 6, false);
-        sequence(root, rich, 1, 0, 6, false);
-        sequence(root, rich, 1, 0, 1, false);
-        sequence(root, rich, 1, 1, 1, false);
-        sequence(root, rich, 6, 0, 6, true);
-        boundaryCases(root, rich);
+        sequence(root, rich, fixed, 6, 0, 6, false);
+        sequence(root, rich, fixed, 1, 0, 6, false);
+        sequence(root, rich, fixed, 1, 0, 1, false);
+        sequence(root, rich, fixed, 1, 1, 1, false);
+        sequence(root, rich, fixed, 6, 0, 6, true);
+        boundaryCases(root, rich, fixed);
     }
     CoUninitialize();
     return 0;
