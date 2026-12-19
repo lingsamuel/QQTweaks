@@ -87,7 +87,8 @@ InstallProgress tryInstallAvailableImages() {
             markFailed();
             return InstallProgress::Mismatch;
         }
-        // 滚动与图片替换依赖相同的控件模块，合并为同一批启用。
+        // 两个独立的控件改动与图片替换一起启用，匹配失败不影响其他功能。
+        prepareGifInput(af);
         prepareScroll(af, graphics);
         addReplacement = true;
     }

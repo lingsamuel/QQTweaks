@@ -1,12 +1,12 @@
 # QQTweaks
 
-研究 Windows 传统 QQ 的图片显示、截图和聊天记录滚动问题，保存可复现的实验和后续改动。当前基线为 QQ 9.7.23.29400，不覆盖 QQNT。
+研究 Windows 传统 QQ 的图片输入与显示、截图和聊天记录滚动问题，保存可复现的实验和后续改动。当前基线为 QQ 9.7.23.29400，不覆盖 QQNT。
 
 ## 当前结论
 
 | 问题 | 已确认 | 仍待验证 |
 | --- | --- | --- |
-| 复制 GIF 后只剩一帧 | [粘贴回放](docs/research/2026-12-19/gif.md)中，QQ 富文本可保留原 GIF，纯位图在插入前转成单帧，纯文件列表触发文件传输 | 实际复制时各应用提供的格式组合及接收端文件 |
+| [GIF 文件粘贴与拖入](docs/gif-input.md) | 将一个或多个 GIF 文件直接插入聊天输入框，等待用户发送。混合文件整批沿用 QQ 上传。[只有位图](docs/research/2026-12-19/gif.md)时仍无法还原动画 | 登录窗口的拖放命中、可见动画和接收端文件 |
 | 个别图片空白 | 原版聊天控件对静态 WebP 返回成功但布局为 0×0。兼容 DLL 已在隔离进程恢复尺寸、位图与纹理像素，并通过查看格式检查 | 登录实例中的可见预览、实际点击与重启前后路径 |
 | 多图消息先能预览，随后逐张变成占位符 | 按[六图案例](docs/research/2026-12-19/README.md#原消息显示失败图标)回放，原版 ChatRichEdit 覆盖五张预览。修复后两套控件都保留一张大图、五张缩略图和各自的点击目标 | 真实客户端走哪条分支，消息分组是否影响上游调度 |
 | 嵌套记录滚动卡顿 | [深层实测](docs/research/2026-12-19/scroll/deep.md)发现内置边框使首版回退到整图。修订[可见区域绘制](docs/scroll-fix.md)后，隔离回放的单轮外层像素区从 188.55 降至 10.24 MiB，保留惯性和动画 | 修订版日用窗口的实际滚动、选择、动态图片及不同 DPI 下的表现 |
@@ -17,6 +17,15 @@
 ## 复现实验
 
 从仓库根目录运行。以下命令适用于 WSL 调用 Windows PowerShell 的环境。Windows 会把本机 WSL 共享目录识别为远程路径，示例中的执行策略仅对本次启动的进程生效。脚本在受信任的本地路径运行时可省略该参数。
+
+### 回放 GIF 粘贴和拖放
+
+使用下节的构建环境和 32 位 Windows PowerShell。不带开关验证原版，`-WithFix` 验证显式加载的 `QQTweaks.dll`，`-WithProxy` 验证自动接入的 `version.dll`。每次使用独立进程，测试不读写系统剪贴板。
+
+```sh
+make -j4
+/mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQGifPaste.ps1' -BinDir 'D:\Tencent\QQ\Bin' -WithProxy
+```
 
 ### 回放原生图片控件和嵌入帧绘制
 
