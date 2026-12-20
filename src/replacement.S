@@ -32,3 +32,25 @@ _\name:
 .endm
 guard richGuard, -0x128, richGuid, 0x24
 guard msgGuard, -0xd8, msgGuid, 0x14
+
+# CAFRichPicObj 提交请求失败、收到同 GUID 失败通知时，ebx 均指向主对象。
+# 此时仅剩占位图赋值与重载。跳过这两步后仍返回原结果并释放通知数据。
+# 请求分支已将待构造的 CTXStringW 地址放在 ecx，回到原流程前需还原。
+.macro placeholderGuard name
+.globl _\name
+_\name:
+    pushl %ecx
+    leal 0xc(%ebx), %eax
+    pushl %eax
+    call _previewPath
+    addl $4, %esp
+    popl %ecx
+    testl %eax, %eax
+    jz 1f
+    jmp *_\name\()Cleanup
+1:
+    jmp *_\name\()Original
+.endm
+
+placeholderGuard requestGuard
+placeholderGuard receiveGuard

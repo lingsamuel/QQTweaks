@@ -36,25 +36,35 @@ bool isThumbnailOf(const wchar_t *candidate, const wchar_t *current) {
 extern "C" {
 void richGuard();
 void msgGuard();
+void requestGuard();
+void receiveGuard();
 void *richGuardOriginal, *richGuardCleanup, *msgGuardOriginal, *msgGuardCleanup;
+void *requestGuardOriginal, *requestGuardCleanup, *receiveGuardOriginal, *receiveGuardCleanup;
 
-// IAFRichPicObj 的实际实现由 getter 确认。仅保护已加载成功、有显示尺寸的
-// 本地图片。无图片、待下载提示、已有错误图仍交给 QQ 自己处理。
-int keepPreview(const wchar_t *failure, void **picture, const GUID *guid, const wchar_t *candidate,
-                int exists) {
+// 两套容器及图片自身的失败处理共用此判断。控件可能在换成系统提示图后
+// 仍保留可用标志，且提示图本身也有非零尺寸。
+const wchar_t *previewPath(void **picture) {
     if (!picture || static_cast<void **>(picture[0])[4] != control + 0x1724de)
-        return 0;
+        return nullptr;
     const auto fields = reinterpret_cast<const BYTE *>(picture);
     if (*reinterpret_cast<const int *>(fields + 0xd4) != 1 ||
         !*reinterpret_cast<const int *>(fields + 0x100) ||
         *reinterpret_cast<const int *>(fields + 0x114) <= 0 ||
         *reinterpret_cast<const int *>(fields + 0x118) <= 0)
-        return 0;
+        return nullptr;
     auto current = static_cast<const wchar_t *>(picture[0x94 / 4]);
-    if (!current || !*current)
+    if (!current || !*current || !_wcsnicmp(current, L"sysres:", 7))
+        return nullptr;
+    return current;
+}
+
+int keepPreview(const wchar_t *failure, void **picture, const GUID *guid, const wchar_t *candidate,
+                int exists) {
+    auto current = previewPath(picture);
+    if (!current)
         return 0;
     GUID displayed;
-    memcpy(&displayed, fields + 0xa8, sizeof(displayed));
+    memcpy(&displayed, picture + 0xa8 / 4, sizeof(displayed));
     if (displayed == GUID_NULL || !guid || *guid == GUID_NULL)
         return 0;
     if (displayed != *guid || !exists || !candidate || !*candidate)
@@ -69,8 +79,8 @@ int keepPreview(const wchar_t *failure, void **picture, const GUID *guid, const 
 }
 }
 
-// 在原生 GUID 查找（包括遍历兜底）以及 MsgCtrl 的缩略图查找之后判断。
-// 此时尚未修改路径、原图状态或查看目标，跳过更新不需要回滚对象。
+// 两套容器在 GUID 查找及缩略图回查后判断。图片自身的两处失败分支
+// 在更新重试状态后、构造 GroupPicGet.png 路径之前判断。
 bool prepareReplacement(HMODULE af) {
     control = reinterpret_cast<BYTE *>(af);
     auto common = GetModuleHandleW(L"Common.dll");
@@ -86,14 +96,25 @@ bool prepareReplacement(HMODULE af) {
         GetProcAddress(GetModuleHandleW(L"xGraphic32.dll"), "DeleteBitmap"));
     BYTE *rich = control + 0x11fda1;
     BYTE *msg = control + 0x6e4f2;
+    BYTE *request = control + 0x1779e8;
+    BYTE *receive = control + 0x177fee;
+    auto placeholder = control + 0x2cdaac;
     richGuardCleanup = control + 0x120606;
     msgGuardCleanup = control + 0x6ed54;
+    requestGuardCleanup = control + 0x177a43;
+    receiveGuardCleanup = control + 0x178052;
     if (!fileExists || !makeString || !freeString || !createBitmap || !deleteBitmap ||
         memcmp(rich - 1, "\x59\x85\xc0\x0f\x84\x17\x05\x00\x00", 9) ||
         memcmp(msg - 1, "\x59\x85\xc0\x0f\x84\xfd\x04\x00\x00", 9) ||
         memcmp(richGuardCleanup, "\x8d\x8d\xc4\xfe\xff\xff", 6) ||
-        memcmp(msgGuardCleanup, "\x8d\x8d\x10\xff\xff\xff\xff\xd7", 8))
+        memcmp(msgGuardCleanup, "\x8d\x8d\x10\xff\xff\xff\xff\xd7", 8) ||
+        memcmp(request - 3, "\x8d\x4d\xfc\x68", 4) || memcmp(request + 1, &placeholder, 4) ||
+        memcmp(receive - 5, "\x39\x7d\xdc\x74\x64\x68", 6) || memcmp(receive + 1, &placeholder, 4) ||
+        memcmp(requestGuardCleanup, "\x8b\x75\xf8\x8b\xc6", 5) ||
+        memcmp(receiveGuardCleanup, "\x8d\x4d\xe0\xe8", 4))
         return false;
     return MH_CreateHook(rich, reinterpret_cast<void *>(richGuard), &richGuardOriginal) == MH_OK &&
-           MH_CreateHook(msg, reinterpret_cast<void *>(msgGuard), &msgGuardOriginal) == MH_OK;
+           MH_CreateHook(msg, reinterpret_cast<void *>(msgGuard), &msgGuardOriginal) == MH_OK &&
+           MH_CreateHook(request, reinterpret_cast<void *>(requestGuard), &requestGuardOriginal) == MH_OK &&
+           MH_CreateHook(receive, reinterpret_cast<void *>(receiveGuard), &receiveGuardOriginal) == MH_OK;
 }

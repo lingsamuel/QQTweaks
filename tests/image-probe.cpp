@@ -34,6 +34,8 @@ static void loadLibraries(const wstring &bin, const wstring &dir) {
         "Common", "?AddFileSystem@FS@@YAJW4FILESYSTEM_TYPE@@PB_W1HHH@Z");
     mount(1, L"", L"OSRoot:", 0, 0, 1);
     mount(1, (dir + L"\\").c_str(), L"UserDataImage:", 0, 0, 1);
+    // 用同一份合成错误图模拟有实际布局尺寸的系统提示资源。
+    mount(1, (dir + L"\\").c_str(), L"sysres:", 0, 0, 1);
 }
 
 using Construct = void(__thiscall *)(void *, const wchar_t *);
@@ -277,6 +279,8 @@ int wmain(int argc, wchar_t **argv) {
     if (fixed)
         check(waitForPatch(reinterpret_cast<const BYTE *>(af) + 0x16edcb, 2000, "scroll"),
               "scroll hook");
+    requestFailure(fixed);
+    receiveResult(fixed);
     gifDisplay(dir, fixed);
     testScroll(fixed);
     const wstring root = L"OSRoot:" + dir;

@@ -145,6 +145,27 @@ struct Chat {
     }
 };
 
+static IUnknown *newData() {
+    IUnknown *data = nullptr;
+    entry<int (*)(IUnknown **)>("Common", "?CreateTXData@Data@Util@@YAHPAPAUITXData@@@Z")(&data);
+    check(data != nullptr, "CreateTXData");
+    return data;
+}
+
+static void setText(IUnknown *data, const char *key, const wchar_t *text) {
+    auto methods = *reinterpret_cast<void ***>(data);
+    auto value = SysAllocString(text);
+    using Set = HRESULT(WINAPI *)(IUnknown *, const char *, BSTR);
+    check(SUCCEEDED(reinterpret_cast<Set>(methods[0x140 / 4])(data, key, value)), key);
+    SysFreeString(value);
+}
+
+static void setNumber(IUnknown *data, int offset, const char *key, int value) {
+    using Set = HRESULT(WINAPI *)(IUnknown *, const char *, int);
+    auto methods = *reinterpret_cast<void ***>(data);
+    check(SUCCEEDED(reinterpret_cast<Set>(methods[offset / 4])(data, key, value)), key);
+}
+
 // MsgCtrl 的调用点已取到 GUID 对应条目，ChatRichEdit 自行调用 GetOleInfo。
 static void replace(Chat &chat, Picture &p, bool rich, const wstring &path, const wstring &failure,
                     int status, bool isOriginal = true, const wchar_t *url = nullptr) {
@@ -152,14 +173,8 @@ static void replace(Chat &chat, Picture &p, bool rich, const wstring &path, cons
     // 模拟包含原图 URL 的预览事件。后续回调可以没有该字段。
     IUnknown *data = nullptr;
     if (url) {
-        entry<int (*)(IUnknown **)>("Common", "?CreateTXData@Data@Util@@YAHPAPAUITXData@@@Z")(&data);
-        check(data != nullptr, "CreateTXData");
-        auto methods = *reinterpret_cast<void ***>(data);
-        auto value = SysAllocString(url);
-        using Set = HRESULT(WINAPI *)(IUnknown *, const char *, BSTR);
-        check(SUCCEEDED(reinterpret_cast<Set>(methods[0x140 / 4])(data, "strOriginalUrl", value)),
-              "strOriginalUrl");
-        SysFreeString(value);
+        data = newData();
+        setText(data, "strOriginalUrl", url);
     }
     auto error = SysAllocString(failure.c_str());
     auto base = reinterpret_cast<uintptr_t>(af);
@@ -184,6 +199,86 @@ static void replace(Chat &chat, Picture &p, bool rich, const wstring &path, cons
         data->Release();
     SysFreeString(error);
     SysFreeString(target);
+}
+
+// 宿主没有 QQ 接收服务，让请求在提交阶段同步失败。检查原返回值与计数仍然生效。
+static void requestFailure(bool fixed) {
+    Chat chat;
+    auto &p = chat.pictures.emplace_back(GUID{18, 0, 0, {}});
+    const wstring thumb = L"UserDataImage:1_tmb.jpg";
+    replace(chat, p, true, thumb, L"", 1, false);
+    auto data = newData();
+    setNumber(data, 0x118, "dwChartType_IMG", 1);
+    setNumber(data, 0x118, "dwUIN_IMG", 0);
+    p.object[0xf0 / 4] = data;
+    p.object[0x108 / 4] = nullptr;
+    auto request =
+        reinterpret_cast<int(__thiscall *)(Picture *)>(reinterpret_cast<uintptr_t>(af) + 0x177762);
+    check(request(&p) == 1 && !p.object[0xfc / 4] && reinterpret_cast<uintptr_t>(p.object[0x108 / 4]) == 1,
+          "failed request state");
+    const wstring placeholder = L"sysres:Misc\\GroupPicGet.png";
+    check(p.viewerPath() == (fixed ? thumb : placeholder), "failed request click target");
+    if (fixed)
+        check(p.refreshes == 1 && p.size().cx == 1280 && p.size().cy == 720, "failed request layout");
+    p.object[0xf0 / 4] = nullptr;
+
+    // 现场的系统图已加载、可用位仍为真。即便如此也要让 QQ 正常更新失败提示。
+    auto &icon = chat.pictures.emplace_back(GUID{20, 0, 0, {}});
+    replace(chat, icon, true, L"sysres:errorBmp.png", L"", 1, false);
+    check(icon.available() && icon.size().cx == 16, "loaded system resource");
+    icon.object[0xf0 / 4] = data;
+    check(request(&icon) == 1 && icon.viewerPath() == placeholder, "failed request without preview");
+    icon.object[0xf0 / 4] = nullptr;
+    data->Release();
+}
+
+// CAFRichPicObj 自己订阅接收结果。失败时它能绕过两套容器的替换例程直接改图。
+static void receiveResult(bool fixed) {
+    Chat chat;
+    auto &p = chat.pictures.emplace_back(GUID{17, 0, 0, {}});
+    const wstring thumb = L"UserDataImage:0_tmb.jpg";
+    const wstring placeholder = L"sysres:Misc\\GroupPicGet.png";
+    const auto url = L"https://example.invalid/receive";
+    replace(chat, p, true, thumb, L"", 1, false, url);
+    check(p.viewerPath() == thumb && p.available() && p.size().cx == 1280, "receive initial preview");
+    auto info = newData();
+    setNumber(info, 0xf0, "bIsInCombineMsg", 1);
+    p.object[0xec / 4] = info;
+    p.object[0xfc / 4] = reinterpret_cast<void *>(1);
+    p.object[0x108 / 4] = reinterpret_cast<void *>(1);
+    using Receive = HRESULT(__thiscall *)(Picture *, GUID, int, IUnknown *);
+    auto receive = reinterpret_cast<Receive>(reinterpret_cast<uintptr_t>(af) + 0x177d15);
+    check(SUCCEEDED(receive(&p, GUID{21, 0, 0, {}}, 0, nullptr)) && p.viewerPath() == thumb &&
+              p.object[0xfc / 4],
+          "unrelated receive result");
+    check(SUCCEEDED(receive(&p, p.guid, 0, nullptr)), "native receive failure");
+    check(!p.object[0xfc / 4] && p.available(), "receive retry state");
+    check(p.viewerPath() == (fixed ? thumb : placeholder), "receive failure click target");
+    if (fixed)
+        check(p.size().cx == 1280 && p.size().cy == 720 && p.refreshes == 1,
+              "receive failure retained preview");
+    const wstring full = L"UserDataImage:0.jpg";
+    auto result = newData();
+    setText(result, "bsFileName", full.c_str());
+    check(SUCCEEDED(receive(&p, p.guid, 1, result)) && p.viewerPath() == full &&
+              p.size().cx == 3840 && p.size().cy == 2160 && p.originalUrl() == url,
+          "receive retry upgrade");
+    result->Release();
+    p.object[0x108 / 4] = reinterpret_cast<void *>(5);
+    check(SUCCEEDED(receive(&p, p.guid, 0, nullptr)) && p.viewerPath() == (fixed ? full : placeholder),
+          "late receive failure");
+    p.object[0xec / 4] = nullptr;
+
+    auto &empty = chat.pictures.emplace_back(GUID{19, 0, 0, {}});
+    replace(chat, empty, true, L"UserDataImage:missing.jpg", L"UserDataImage:errorBmp.png", 7);
+    check(!empty.available() && empty.size().cx == 16, "error bitmap without preview");
+    empty.object[0xec / 4] = info;
+    check(SUCCEEDED(receive(&empty, empty.guid, 0, nullptr)) && empty.viewerPath() == placeholder,
+          "receive failure without preview");
+    empty.object[0xec / 4] = nullptr;
+    info->Release();
+    printf("Direct picture request and result: %s, retry and no-preview passed\n",
+           fixed ? "preview retained" : "placeholder");
 }
 
 // 直接加载以及两套原生替换流程最终都要将同一个可播放文件交给正文和查看器。
