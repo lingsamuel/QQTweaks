@@ -88,7 +88,7 @@ InstallProgress tryInstallAvailableImages() {
             return InstallProgress::Mismatch;
         }
         // 两个独立的控件改动与图片替换一起启用，匹配失败不影响其他功能。
-        prepareGifInput(af);
+        prepareGif(af);
         prepareScroll(af, graphics);
         addReplacement = true;
     }

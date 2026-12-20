@@ -6,7 +6,7 @@
 static_assert(sizeof(void *) == 4);
 bool prepareWebP(HMODULE ark, HMODULE ximage);
 bool prepareReplacement(HMODULE af);
-void prepareGifInput(HMODULE af);
+void prepareGif(HMODULE af);
 void prepareScroll(HMODULE af, HMODULE graphics);
 
 enum class InstallProgress {

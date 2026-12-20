@@ -186,6 +186,49 @@ static void replace(Chat &chat, Picture &p, bool rich, const wstring &path, cons
     SysFreeString(target);
 }
 
+// 直接加载以及两套原生替换流程最终都要将同一个可播放文件交给正文和查看器。
+static void gifDisplay(const wstring &dir, bool fixed) {
+    const wstring root = L"UserDataImage:Group2\\";
+    const wstring thumb = root + L"pair_tmb.jpg";
+    const wstring expected = fixed ? root + L"pair.gif" : thumb;
+    auto verify = [&](Picture &p) {
+        unsigned frames;
+        cxPreview(p.displayed(), &frames);
+        check(p.displayed() == expected && p.viewerPath() == expected, "GIF preview and click path");
+        check(frames == (fixed ? 3u : 1u) && p.size().cx == 16 && p.size().cy == 16,
+              "GIF selected frames and layout");
+    };
+    Picture initial(GUID{});
+    initial.loadPreview(thumb.c_str());
+    verify(initial);
+    for (bool rich : {true, false}) {
+        Chat chat;
+        auto &p = chat.pictures.emplace_back(GUID{16, 0, 0, {}});
+        // MsgCtrl 自行从缺失的 .jpg 回查 _tmb.jpg。另一条路径直接收到缩略图。
+        replace(chat, p, rich, rich ? thumb : root + L"pair.jpg", L"", 1, false,
+                L"https://example.invalid/gif");
+        verify(p);
+        replace(chat, p, rich, thumb, L"", 1, false);
+        verify(p);
+        check(p.originalUrl() == L"https://example.invalid/gif", "GIF original URL");
+    }
+    // 同名不足以判定对应关系。也不干预用户直接打开的同名本地文件。
+    for (const auto &path : {root + L"absent_tmb.jpg", root + L"still_tmb.jpg",
+                             root + L"different_tmb.jpg", root + L"partial_tmb.jpg",
+                             root + L"animated_tmb.jpg", root + L"pair.gif",
+                             L"OSRoot:" + dir + L"\\Group2\\pair_tmb.jpg"}) {
+        Picture p(GUID{});
+        auto size = p.loadPreview(path.c_str());
+        auto clicked = p.viewerPath();
+        if (size.cx != 16 || size.cy != 16 || p.displayed() != path || clicked != path) {
+            fprintf(stderr, "GIF fallback: %ls -> %ls, click %ls, %ldx%ld\n", path.c_str(),
+                    p.displayed().c_str(), clicked.c_str(), size.cx, size.cy);
+            check(false, "unrelated or unusable GIF must not replace current image");
+        }
+    }
+    printf("GIF cache: preview and click %d frames, fallback cases passed\n", fixed ? 3 : 1);
+}
+
 // 以每条消息的到达批次决定何时提交预览。回调时只传图片 GUID，
 // 同一聊天里连续六条单图消息的消息内下标均为零。
 static void sequence(const wstring &dir, bool rich, bool fixed, int perMessage, int start, int total,

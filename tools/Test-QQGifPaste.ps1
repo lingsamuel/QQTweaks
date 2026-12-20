@@ -406,14 +406,13 @@ namespace QQTweaks {
 '@
 
 # 16×16 红、绿、蓝循环 GIF，三帧分别停留 100、200、300 ms。
-$sample = 'R0lGODlhEAAQAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAEAAQAAAIHQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFgQEBACH5BAEUAAEALAAAAAAQABAAgQCAAAAAAAAAAAAAAAgdAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWBAQEAIfkEAR4AAQAsAAAAABAAEACBAAD/AAAAAAAAAAAACB0AAQgcSLCgwYMIEypcyLChw4cQI0qcSLGixYEBAQA7'
 $work = [IO.Directory]::CreateDirectory((Join-Path $root ('.tmp\' + [guid]::NewGuid().ToString('N')))).FullName
 $oldTemp, $oldTmp = $env:TEMP, $env:TMP
 $oldProxyTest = $env:QQTWEAKS_PROXY_TEST
 try {
     $env:TEMP = $env:TMP = $work
     [void][IO.Directory]::CreateDirectory((Join-Path $work 'RichOle'))
-    [IO.File]::WriteAllBytes((Join-Path $work 'source.gif'), [Convert]::FromBase64String($sample))
+    Copy-Item -LiteralPath (Join-Path $root 'tests\animated.gif') -Destination (Join-Path $work 'source.gif')
     Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition $source
     $fix = if ($WithFix) {
         Join-Path $root 'build\QQTweaks.dll'

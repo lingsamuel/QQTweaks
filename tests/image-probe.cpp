@@ -23,15 +23,17 @@ template <class T> T entry(const char *dll, const char *name) {
 }
 
 static HMODULE af;
-static void loadLibraries(const wstring &bin) {
+static void loadLibraries(const wstring &bin, const wstring &dir) {
     af = LoadLibraryExW((bin + L"\\AFCtrl.dll").c_str(), nullptr,
                         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!af) {
         fprintf(stderr, "AFCtrl: %lu\n", GetLastError());
         exit(2);
     }
-    entry<HRESULT (*)(int, const wchar_t *, const wchar_t *, int, int, int)>(
-        "Common", "?AddFileSystem@FS@@YAJW4FILESYSTEM_TYPE@@PB_W1HHH@Z")(1, L"", L"OSRoot:", 0, 0, 1);
+    auto mount = entry<HRESULT (*)(int, const wchar_t *, const wchar_t *, int, int, int)>(
+        "Common", "?AddFileSystem@FS@@YAJW4FILESYSTEM_TYPE@@PB_W1HHH@Z");
+    mount(1, L"", L"OSRoot:", 0, 0, 1);
+    mount(1, (dir + L"\\").c_str(), L"UserDataImage:", 0, 0, 1);
 }
 
 using Construct = void(__thiscall *)(void *, const wchar_t *);
@@ -76,13 +78,15 @@ static unsigned firstPixel(const wchar_t *path, bool texture) {
 }
 
 // AFCtrl 的另一套图片加载器使用自己的 CxFile 和 xImage 解码。
-static SIZE cxPreview(const wstring &path) {
+static SIZE cxPreview(const wstring &path, unsigned *frames = nullptr) {
     auto base = reinterpret_cast<uintptr_t>(af);
     uintptr_t image[6]{};
     auto name = txString(path.c_str());
     reinterpret_cast<void(__thiscall *)(void *)>(base + 0x17b472)(image);
     reinterpret_cast<bool(__thiscall *)(void *, void **)>(base + 0x17b5ca)(image, &name);
     SIZE size{static_cast<LONG>(image[3]), static_cast<LONG>(image[4])};
+    if (frames)
+        *frames = image[2];
     reinterpret_cast<void(__thiscall *)(void *)>(base + 0x17b488)(image);
     destroyString(&name);
     return size;
@@ -234,13 +238,13 @@ int wmain(int argc, wchar_t **argv) {
         check(ark && ximg, "staged load arkImage/xImage");
         auto arkRead = reinterpret_cast<const BYTE *>(GetProcAddress(ark, "arkReadImageInfo"));
         check(arkRead && waitForPatch(arkRead, 2000, "proxy-early webp"), "proxy-early webp hook");
-        loadLibraries(bin);
+        loadLibraries(bin, dir);
         auto afBase = reinterpret_cast<const BYTE *>(af);
         check(waitForPatch(afBase + 0x11fda1, 2000, "proxy-early replacement"),
               "proxy-early replacement hook");
         fixed = true;
     } else if (arg3.rfind(L"proxy-late:", 0) == 0) {
-        loadLibraries(bin);
+        loadLibraries(bin, dir);
         wstring proxySpec = arg3.substr(11);
         HMODULE proxy = LoadLibraryW(proxySpec.c_str());
         check(proxy != nullptr, "load proxy late");
@@ -255,12 +259,12 @@ int wmain(int argc, wchar_t **argv) {
         HMODULE proxy = loadTestProxy(proxySpec);
         check(proxy != nullptr, "load proxy guard");
         verifyVersionForwarding(proxy, bin + L"\\QQ.exe");
-        loadLibraries(bin);
+        loadLibraries(bin, dir);
         Sleep(100);
         check(!viewerAccepts((dir + L"\\sample.webp").c_str()), "proxy-guard must not hook");
         fixed = false;
     } else {
-        loadLibraries(bin);
+        loadLibraries(bin, dir);
         fixed = argc == 4;
         if (fixed) {
             auto dll = LoadLibraryExW(arg3.c_str(), nullptr,
@@ -273,6 +277,7 @@ int wmain(int argc, wchar_t **argv) {
     if (fixed)
         check(waitForPatch(reinterpret_cast<const BYTE *>(af) + 0x16edcb, 2000, "scroll"),
               "scroll hook");
+    gifDisplay(dir, fixed);
     testScroll(fixed);
     const wstring root = L"OSRoot:" + dir;
     unsigned png = 0;

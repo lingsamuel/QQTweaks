@@ -59,7 +59,8 @@ try {
     Write-Picture $samplesDir 'errorBmp.png' 255 16 16
     [IO.File]::WriteAllBytes((Join-Path $samplesDir 'bad.jpg'), [byte[]](137,80,78,71,13,10,26,10))
 
-    $before = Get-ChildItem -File $samplesDir | Get-FileHash
+    & (Join-Path $PSScriptRoot 'Write-QQGifSamples.ps1') $samplesDir
+    $before = Get-ChildItem -File -Recurse $samplesDir | Get-FileHash
 
     # 1. 非目标进程门控：用短名 "version.dll" 触发应用目录优先加载，验证纯透传且不安装钩子。
     Remove-Item Env:QQTWEAKS_PROXY_TEST -ErrorAction SilentlyContinue
@@ -79,7 +80,7 @@ try {
     & $probe $bin $samplesDir "proxy-late:$proxyFull"
     if ($LASTEXITCODE -ne 0) { throw "proxy-late 失败，退出码 $LASTEXITCODE" }
 
-    $after = Get-ChildItem -File $samplesDir | Get-FileHash
+    $after = Get-ChildItem -File -Recurse $samplesDir | Get-FileHash
     if (Compare-Object $before $after -Property Path,Hash) { throw '合成文件被改写。' }
     Write-Host 'All version.dll proxy checks passed.'
 } finally {

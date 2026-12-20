@@ -54,10 +54,11 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $work 'bad.jpg'), [byte[]](137,80,78,71,13,10,26,10))
     $arguments = @($bin, $work)
     if ($WithFix) { $arguments += (Join-Path $root 'build\QQTweaks.dll') }
-    $before = Get-ChildItem -File $work | Get-FileHash
+    & (Join-Path $PSScriptRoot 'Write-QQGifSamples.ps1') $work
+    $before = Get-ChildItem -File -Recurse $work | Get-FileHash
     & $probe @arguments
     if ($LASTEXITCODE -ne 0) { throw "原生控件检查失败，退出码 $LASTEXITCODE" }
-    $after = Get-ChildItem -File $work | Get-FileHash
+    $after = Get-ChildItem -File -Recurse $work | Get-FileHash
     if (Compare-Object $before $after -Property Path,Hash) { throw '合成文件被改写。' }
 } finally {
     $env:TEMP, $env:TMP = $oldTemp, $oldTmp
