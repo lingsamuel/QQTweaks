@@ -48,7 +48,7 @@ AFCtrl 的 CAFRichPicObj::LoadImage 在 0x176DC9 调用 arkReadImageInfo，0x176
 
 ## 原生回放与 WebP 实现
 
-测试入口见[仓库说明](../README.md#回放原生图片控件和嵌入帧绘制)。原始调查记录保留调查当时的结论。宿主和 DLL 均为 x86。初始化校验私有接口对应模块的 PE 时间戳和镜像大小，控制实验另校验 AFCtrl 的 SHA-256。宿主应保持依赖模块驻留至进程退出。DLL 初始化失败时返回 FALSE，初始化成功后固定在本进程内，重复调用不会重复安装。
+测试入口见[技术报告](research/README.md#回放原生图片控件和嵌入帧绘制)。原始调查记录保留调查当时的结论。宿主和 DLL 均为 x86。初始化校验私有接口对应模块的 PE 时间戳和镜像大小，控制实验另校验 AFCtrl 的 SHA-256。宿主应保持依赖模块驻留至进程退出。DLL 初始化失败时返回 FALSE，初始化成功后固定在本进程内，重复调用不会重复安装。
 
 - 聊天控件的图片对象调用 `0x171ED3 → 0x176B9E → 0x176C2E` 重新加载本地图片。原生 `LoadImage` 对合成 VP8 返回成功，实际布局宽高均为零。GF 单独读不到位图。AFCtrl 的另一套加载器在 `0x17B64B` 调用 `CxImage::Decode(CxFile*, DWORD)`，尺寸也为零。
 - 查看入口 `AFCtrl+0x172FEC` 把图片对象传给 `AppUtil!ShowImageViewer`。后者以掩码 `0x40D` 读取当前路径和 GUID，检查文件及查看服务，随后在 `0x630C1` 调用 `AFUtil!IsPicFormat`。该检查在 `0x72607` 调用 `arkReadImageInfo`。实验调用该点击入口，在宿主的图片接口上观察 `ShowImageViewer` 实际读取的路径和 GUID。隔离进程没有 QQ 平台查看服务，格式检查单独调用，未创建真实查看器窗口。

@@ -1,71 +1,38 @@
 # QQTweaks
 
-研究 Windows 传统 QQ 的图片输入与显示、截图和聊天记录滚动问题，保存可复现的实验和后续改动。当前基线为 QQ 9.7.23.29400，不覆盖 QQNT。
+QQTweaks 是一款 Windows 传统 QQ 插件，改进图片粘贴与显示，缓解浏览长聊天记录时的滚动卡顿。只需一个 DLL，随 QQ 自动加载。
 
-## 当前结论
+适用于 **传统 QQ 9.7.23.29400（32 位）**，不支持 QQNT。
 
-| 问题 | 已确认 | 仍待验证 |
-| --- | --- | --- |
-| [粘贴透明图片后输入框变黑底](docs/research/2026-12-24/png-paste.md) | QQ 保存临时图时降为 24 位。[修复后](docs/image-fixes.md#透明-png-粘贴)优先插入与位图对应的透明 PNG，隔离回放中原图字节和绘图纹理的 RGBA 均完整保留 | 登录窗口的实际显示和发送后的接收端图片 |
-| [GIF 文件粘贴与拖入](docs/gif-input.md) | 将一个或多个 GIF 文件直接插入聊天输入框，等待用户发送。混合文件整批沿用 QQ 上传。[只有位图](docs/research/2026-12-19/gif.md)时仍无法还原动画 | 登录窗口的拖放命中、可见动画和接收端文件 |
-| [已收到的 GIF 在正文和大图中都不动](docs/research/2026-12-20/gif-display.md) | 两条消息误用单帧缩略图，同目录的 GIF 分别有 20 帧和 99 帧。[修复后](docs/image-fixes.md#缓存中的动图)隔离回放的正文与点击入口都指向匹配的多帧文件 | 日用 QQ 重新加载这两条消息后的可见动画与大图播放 |
-| 个别图片空白 | 原版聊天控件对静态 WebP 返回成功但布局为 0×0。兼容 DLL 已在隔离进程恢复尺寸、位图与纹理像素，并通过查看格式检查 | 登录实例中的可见预览、实际点击与重启前后路径 |
-| 多图消息先能预览，随后逐张变成占位符 | [两图现场](docs/image-fixes.md#图片控件直接写入占位符)确认旧版保护已接入，第二张仍被换成系统图。新增保护覆盖图片控件自身的请求和回调失败，隔离回放保留预览和点击目标，[六图案例](docs/research/2026-12-19/README.md#原消息显示失败图标)回归通过 | 当次失败来源、新版在登录实例中的自动更新和实际点击 |
-| 嵌套记录滚动卡顿 | [深层实测](docs/research/2026-12-19/scroll/deep.md)发现内置边框使首版回退到整图。修订[可见区域绘制](docs/scroll-fix.md)后，隔离回放的单轮外层像素区从 188.55 降至 10.24 MiB，保留惯性和动画 | 修订版日用窗口的实际滚动、选择、动态图片及不同 DPI 下的表现 |
-| 截图全黑 | 一条截图路径在 `BitBlt` 失败后仍返回成功 | 当时失败的具体环节，以及与记录窗口空白是否同因 |
+## 功能
 
-[2026-12-19 调查记录](docs/research/2026-12-19/README.md) 包括环境、测量数据、模块定位、反例和后续验证方案。[图片兼容修复](docs/image-fixes.md) 同时构建显式测试用 `build/QQTweaks.dll` 与单文件代理 `build/version.dll`，均只在仓库内完成隔离验证，未自动安装到日用 QQ。
+### 发送图片
 
-## 复现实验
+- **直接粘贴或拖入 GIF**。从资源管理器复制一张或多张 GIF，粘贴到聊天输入框，或直接拖进去。图片会按顺序插入，可以配上文字一起发送。混选其他文件时，整批仍按 QQ 原来的方式上传。
+- **粘贴透明 PNG 时保留透明背景**。从浏览器等应用复制图片时，如果剪贴板同时提供了对应的 PNG 原图，QQTweaks 会优先插入原图，避免透明区域变黑。
 
-从仓库根目录运行。以下命令适用于 WSL 调用 Windows PowerShell 的环境。Windows 会把本机 WSL 共享目录识别为远程路径，示例中的执行策略仅对本次启动的进程生效。脚本在受信任的本地路径运行时可省略该参数。
+有些看图软件只会复制 GIF 的当前画面。遇到这种情况，请直接复制 GIF 文件来保留动画。
 
-### 回放透明 PNG 粘贴及 GIF 粘贴和拖放
+### 查看图片
 
-使用下节的构建环境和 32 位 Windows PowerShell。不带开关验证原版，`-WithFix` 验证显式加载的 `QQTweaks.dll`，`-WithProxy` 验证自动接入的 `version.dll`。每次使用独立进程，测试不读写系统剪贴板。
+- **让停在首帧的 GIF 重新播放**。如果 QQ 误用了静态缩略图，QQTweaks 会在本地缓存中查找匹配的完整动图。找到后，聊天窗口和大图查看器都会使用动图。
+- **显示原本空白的静态 WebP 图片**。当 QQ 无法解码时，借助 Windows 的 WebP 解码器显示图片。
+- **保留已加载的预览**。如果后续加载大图失败，已经显示的预览仍可点击查看，避免多图消息里的图片逐张变成红色感叹号。
 
-```sh
-make -j4
-/mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQGifPaste.ps1' -BinDir 'D:\Tencent\QQ\Bin' -WithProxy
-```
+### 浏览合并转发记录
 
-### 回放原生图片控件和嵌入帧绘制
+逐层展开合并转发的聊天记录后，QQTweaks 会减少对屏幕外内容的重复绘制，让长记录滚动更流畅，同时保留 QQ 原有的惯性动画。
 
-需要 GNU Make、MinGW-w64 i686 和 MinHook v1.3.4 源码。默认使用 `~/RefProjects/minhook-v1.3.4`，可通过 `make MINHOOK=源码目录` 指定。构建产物在 `build/`（包含 `image-probe.exe`、`QQTweaks.dll` 与 `version.dll`）。第二次运行加入 `-WithFix`，仅在测试进程内调用 `QQTweaks.dll` 的 `InitializeImages`；第三条命令隔离验证 `version.dll` 代理的导出转发、进程门控与分阶段自动接入。
+## 安装与卸载
 
-```sh
-make -j4
-/mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQImageControls.ps1' -BinDir 'D:\Tencent\QQ\Bin'
-/mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQImageControls.ps1' -BinDir 'D:\Tencent\QQ\Bin' -WithFix
-/mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQVersionProxy.ps1' -BinDir 'D:\Tencent\QQ\Bin'
-```
+1. [从源码构建](docs/research/README.md#从源码构建)，取出 `build/version.dll`。
+2. 完全退出所有 QQ 实例，打开 `QQ.exe` 所在的 `Bin` 目录。如果已有 `version.dll`，先确认来源。旧版 QQTweaks 请备份到安装目录外，其他工具的同名文件请勿直接覆盖。
+3. 将 `version.dll` 复制到该目录，正常启动 QQ。
 
-脚本核对 AFCtrl 指纹，在仓库内生成合成样本，检查运行前后文件名及内容一致。无开关时断言原始行为，带开关与代理验证时检查图片修复、GIF 路径与帧数、实际子画布大小、布局和像素。宿主模拟会话和窗口服务，不启动 QQ。若测试进程启用了 `PreferSystem32Images` 且短名选中系统库，测试会报告这一限制，再按完整路径验证代理本身。
+卸载时，完全退出 QQ，移除本次放入的 `version.dll`。如需恢复旧版，将备份放回原处。
 
-手工试用前请全部退出 QQ。若已有 QQTweaks 代理，先把旧版备份到安装目录外，再将 `build/version.dll` 放到 `D:\Tencent\QQ\Bin\version.dll`。如需退回，退出 QQ 后恢复备份。此前没有代理时，移除新增的 DLL 即可。
+## 兼容性与验证
 
-### 查看进程资源
+QQTweaks 是第三方插件，可能触发安全检测或与其他插件冲突。QQ 更新后，部分或全部功能可能失效。
 
-使用 64 位 PowerShell 7。脚本对每个正在运行的传统 QQ 进程输出一行数据，不操作窗口。没有运行中的 QQ 时无输出。
-
-```sh
-pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Measure-QQResources.ps1'
-```
-
-`FreeMiB` 是空闲虚拟地址总量，`LargestFreeMiB` 是按 64 KiB 对齐后最大的连续空闲块。两者都不能直接代表可用物理内存。若再次黑屏，优先在重启前采样，并记下故障时间及另一个实例是否正常。
-
-### 对照图片解码结果
-
-使用单独的 32 位 Windows PowerShell 进程，将 `-BinDir` 指向可信的传统 QQ 安装目录。实验依赖 Windows WebP 解码器，使用内置合成样本，无需登录或启动 QQ。
-
-```sh
-/mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQImageDecode.ps1' -BinDir 'D:\Tencent\QQ\Bin'
-```
-
-脚本通过 QQ 的非公开原生接口测试格式识别和像素解码。其调用约定及结构布局只在[本次样本](docs/research/2026-12-19/modules.sha256)上验证过。更换模块版本后应先核对接口，错误的布局可能导致测试进程退出。
-
-对比 `ArkInfo`（图片信息）、`XImageValid`（字节解码）和 `XImageFromFile`（按路径加载）。当前版本对 WebP 三项均返回 `False`，对 JPEG、PNG 均返回 `True`。`png-as-jpg` 与 `png` 共用相同字节，只改变文件扩展名，预期均识别为 PNG 并解码为 16×16。
-
-## 研究数据
-
-仅提交脱敏测量和可再生样本。临时数据放在 `.tmp/`。不提交 QQ 程序文件、聊天内容、账号目录、原始截图或进程转储。
+目前主要通过独立测试进程验证。实际聊天窗口的显示效果、拖放操作和接收方收到的图片仍需进一步验证。各项功能的测试结果、已知限制和复现步骤见[技术报告](docs/research/README.md)。
