@@ -10,6 +10,7 @@ void prepareRichPictures(HMODULE af);
 // 仅当 PNG 透明且与 QQ 将使用的位图对应时，才创建新的粘贴临时文件。
 bool saveTransparentPng(HGLOBAL png, const STGMEDIUM &bitmap, const wchar_t *path);
 void prepareScroll(HMODULE af, HMODULE graphics);
+void prepareChatLinks(HMODULE af, HMODULE common);
 
 enum class InstallProgress {
     Waiting,

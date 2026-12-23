@@ -81,15 +81,16 @@ InstallProgress tryInstallAvailableImages() {
 
     bool addReplacement = false;
     auto graphics = GetModuleHandleW(L"xGraphic32.dll");
-    if (!replacementInstalled && af && GetModuleHandleW(L"Common.dll") &&
-        GetModuleHandleW(L"GF.dll") && graphics) {
+    auto common = GetModuleHandleW(L"Common.dll");
+    if (!replacementInstalled && af && common && GetModuleHandleW(L"GF.dll") && graphics) {
         if (!ensureMinHook() || !ensurePinned() || !prepareReplacement(af)) {
             markFailed();
             return InstallProgress::Mismatch;
         }
-        // 两个独立的控件改动与图片替换一起启用，匹配失败不影响其他功能。
+        // 独立的控件改动与图片替换一起启用，匹配失败不影响其他功能。
         prepareRichPictures(af);
         prepareScroll(af, graphics);
+        prepareChatLinks(af, common);
         addReplacement = true;
     }
 

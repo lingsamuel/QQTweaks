@@ -6,7 +6,7 @@
 
 | 问题 | 已确认 | 仍待验证 |
 | --- | --- | --- |
-| [聊天链接在浏览器中先经过中转页](2026-12-24/chat-links.md) | QQ 会根据检查结果选择原网址或中转网址。两条点击路径在离线回放中都可以把原网址交给浏览器打开流程 | 实际点击命中的路径、中转页用途和浏览器首个请求。QQTweaks 暂未改动此行为 |
+| [聊天链接在浏览器中先经过中转页](2026-12-24/chat-links.md) | [直开链接](../chat-links.md)在 QQ 提交点击检查前将原网址交给系统。隔离回放验证普通点击、提示控件和打开失败不回退 | 登录实例中的实际点击、网络请求和系统默认浏览器启动 |
 | [粘贴透明图片后输入框变黑底](2026-12-24/png-paste.md) | QQ 保存临时图时降为 24 位。[修复后](../image-fixes.md#透明-png-粘贴)优先插入与位图对应的透明 PNG，隔离回放中原图字节和绘图纹理的 RGBA 均完整保留 | 登录窗口的实际显示和发送后的接收端图片 |
 | [GIF 文件粘贴与拖入](../gif-input.md) | 将一个或多个 GIF 文件直接插入聊天输入框，等待用户发送。混合文件整批沿用 QQ 上传。[只有位图](2026-12-19/gif.md)时仍无法还原动画 | 登录窗口的拖放命中、可见动画和接收端文件 |
 | [已收到的 GIF 在正文和大图中都不动](2026-12-20/gif-display.md) | 两条消息误用单帧缩略图，同目录的 GIF 分别有 20 帧和 99 帧。[修复后](../image-fixes.md#缓存中的动图)隔离回放的正文与点击入口都指向匹配的多帧文件 | 日用 QQ 重新加载这两条消息后的可见动画与大图播放 |
@@ -25,7 +25,7 @@
 make MINHOOK=/path/to/minhook-v1.3.4
 ```
 
-构建不会自动安装。日常使用只需 `build/version.dll`。[图片兼容修复](../image-fixes.md)与[滚动优化](../scroll-fix.md)也包含在供测试宿主显式加载的 `build/QQTweaks.dll` 中。`build/image-probe.exe` 用于回放原生控件。
+构建不会自动安装。日常使用只需 `build/version.dll`。[直开链接](../chat-links.md)、[图片兼容修复](../image-fixes.md)与[滚动优化](../scroll-fix.md)也包含在供测试宿主显式加载的 `build/QQTweaks.dll` 中。`build/image-probe.exe` 用于回放原生控件。
 
 ## 复现实验
 
@@ -39,7 +39,7 @@ make MINHOOK=/path/to/minhook-v1.3.4
 /mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQGifPaste.ps1' -BinDir 'D:\Tencent\QQ\Bin' -WithProxy
 ```
 
-### 回放原生图片控件和嵌入帧绘制
+### 回放聊天链接、原生图片控件和嵌入帧绘制
 
 第一条命令验证原版。第二条加入 `-WithFix`，仅在测试进程内调用 `QQTweaks.dll` 的 `InitializeImages`。第三条隔离验证 `version.dll` 代理的导出转发、进程门控与分阶段自动接入。
 
@@ -49,7 +49,7 @@ make MINHOOK=/path/to/minhook-v1.3.4
 /mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQVersionProxy.ps1' -BinDir 'D:\Tencent\QQ\Bin'
 ```
 
-脚本核对 AFCtrl 指纹，在仓库内生成合成样本，检查运行前后文件名及内容一致。无开关时断言原始行为，带开关与代理验证时检查图片修复、GIF 路径与帧数、实际子画布大小、布局和像素。宿主模拟会话和窗口服务，不启动 QQ。若测试进程启用了 `PreferSystem32Images` 且短名选中系统库，测试会报告这一限制，再按完整路径验证代理本身。
+脚本核对 AFCtrl 指纹，在仓库内生成合成样本，检查运行前后文件名及内容一致。无开关时断言原始行为，带开关与代理验证时检查链接目标和打开次数、图片修复、GIF 路径与帧数、实际子画布大小、布局和像素。宿主模拟会话和窗口服务，截住系统打开和 QQ 后续分发，不启动 QQ 或浏览器。若测试进程启用了 `PreferSystem32Images` 且短名选中系统库，测试会报告这一限制，再按完整路径验证代理本身。
 
 ### 查看进程资源
 

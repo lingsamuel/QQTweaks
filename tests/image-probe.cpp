@@ -96,6 +96,7 @@ static SIZE cxPreview(const wstring &path, unsigned *frames = nullptr) {
 
 #include "replacement.h"
 #include "scroll.h"
+#include "chat_links.h"
 
 static wstring testProxyPath() {
     wchar_t exe[MAX_PATH];
@@ -279,6 +280,7 @@ int wmain(int argc, wchar_t **argv) {
     if (fixed)
         check(waitForPatch(reinterpret_cast<const BYTE *>(af) + 0x16edcb, 2000, "scroll"),
               "scroll hook");
+    testChatLinks(fixed);
     requestFailure(fixed);
     receiveResult(fixed);
     gifDisplay(dir, fixed);

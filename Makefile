@@ -8,22 +8,24 @@ export TMPDIR := $(CURDIR)/build
 MINHOOK_OBJS := build/hook.o build/buffer.o build/trampoline.o build/hde/hde32.o
 IMAGE_SRCS := src/webp.cpp src/replacement.cpp src/replacement.S src/rich_picture.cpp src/png_paste.cpp
 SCROLL_SRCS := src/scroll.cpp src/scroll.S
+TWEAK_SRCS := src/install.cpp src/chat_links.cpp $(IMAGE_SRCS) $(SCROLL_SRCS)
+TWEAK_LIBS := -lole32 -loleaut32 -lwindowscodecs -luuid -lgdi32 -lshell32 -lwininet
 
 .PHONY: all
 all: build/image-probe.exe build/QQTweaks.dll build/version.dll
 
-build/image-probe.exe: tests/image-probe.cpp tests/replacement.h tests/scroll.h | build
-	$(CXX) $(CXXFLAGS) -municode $< -o $@ -lole32 -loleaut32 -lgdi32
+build/image-probe.exe: tests/image-probe.cpp tests/replacement.h tests/scroll.h tests/chat_links.h $(MINHOOK_OBJS) | build
+	$(CXX) $(CXXFLAGS) -municode -I$(MINHOOK)/include $< $(MINHOOK_OBJS) -o $@ -lole32 -loleaut32 -lgdi32
 
 build/%.o: $(MINHOOK)/src/%.c | build
 	$(CC) -O2 -c $< -o $@
 
-build/QQTweaks.dll: src/install.cpp $(IMAGE_SRCS) $(SCROLL_SRCS) src/images.h $(MINHOOK_OBJS)
-	$(CXX) $(CXXFLAGS) -shared -mstackrealign -I$(MINHOOK)/include $(filter %.cpp %.S %.o,$^) -o $@ -lole32 -lwindowscodecs -luuid -lgdi32
+build/QQTweaks.dll: $(TWEAK_SRCS) src/images.h $(MINHOOK_OBJS)
+	$(CXX) $(CXXFLAGS) -shared -mstackrealign -I$(MINHOOK)/include $(filter %.cpp %.S %.o,$^) -o $@ $(TWEAK_LIBS)
 	cp $(MINHOOK)/LICENSE.txt build/MinHook-LICENSE.txt
 
-build/version.dll: src/install.cpp src/version_proxy.cpp src/version_proxy.S src/version.def $(IMAGE_SRCS) $(SCROLL_SRCS) src/images.h $(MINHOOK_OBJS)
-	$(CXX) $(CXXFLAGS) -DQQTWEAKS_PROXY -shared -mstackrealign -I$(MINHOOK)/include $(filter %.cpp %.S %.def %.o,$^) -o $@ -lole32 -lwindowscodecs -luuid -lgdi32
+build/version.dll: src/version_proxy.cpp src/version_proxy.S src/version.def $(TWEAK_SRCS) src/images.h $(MINHOOK_OBJS)
+	$(CXX) $(CXXFLAGS) -DQQTWEAKS_PROXY -shared -mstackrealign -I$(MINHOOK)/include $(filter %.cpp %.S %.def %.o,$^) -o $@ $(TWEAK_LIBS)
 	cp $(MINHOOK)/LICENSE.txt build/MinHook-LICENSE.txt
 
 build:
