@@ -1,6 +1,6 @@
 # 透明图片粘贴到传统 QQ 后变成黑底
 
-2026-12-24，Windows 11，传统 QQ 9.7.23.29400 x86，ClipboardManager 0.2.2。用户确认 Firefox 复制同一张透明图后，Telegram 预览已恢复正常，QQ 在聊天输入框中就显示黑底。
+2026-12-24，Windows 11，传统 QQ 9.7.23.29400 x86，ClipboardManager 0.2.2。用户确认 Firefox 复制同一张透明图后，Telegram 预览已恢复正常，QQ 在聊天输入框中就显示黑底。本文记录修复前的行为，后续实现及验证见[透明 PNG 粘贴](../../image-fixes.md#透明-png-粘贴)。
 
 **QQ 保存粘贴临时图时把 32 位位图复制到了 24 位表面。** 交给输入框的 PNG 已经没有 Alpha。仅修复剪贴板位图或调整预览背景都无法保住这一步丢掉的透明度。
 
@@ -22,7 +22,7 @@
 复用 [GIF 粘贴回放](../../../tools/Test-QQGifPaste.ps1) 的分派器、编辑器回调和隔离临时目录。以下为本次研究中扩展的实验，常规 GIF 脚本不读取系统剪贴板。
 
 1. 将上述 PNG、DIBV5、DIB 及用 `CreateDIBSection` 还原的 32 位 HBITMAP 放入同一个 `SHCreateDataObject`。另对只含位图的对象调用 QQ 的 `AFUtil!_GetDataGlobleData`，读回的位图仍与输入的 638,400 字节逐字节相同。
-2. 执行原生 `QueryAcceptData`，在编辑器的 `AddPicture` 回调记录路径。提供全部四种格式、只提供 HBITMAP 或同时提供 PNG 文件路径与 HBITMAP，均得到与日用 QQ 四份样本完全相同的临时 PNG。原版和当前 QQTweaks 代理结果一致。保留 PNG、DIBV5 和 DIB，去掉 HBITMAP，得到 20,774 字节的 JPEG。
+2. 执行原生 `QueryAcceptData`，在编辑器的 `AddPicture` 回调记录路径。提供全部四种格式、只提供 HBITMAP 或同时提供 PNG 文件路径与 HBITMAP，均得到与日用 QQ 四份样本完全相同的临时 PNG。原版和修复前的 QQTweaks 代理结果一致。保留 PNG、DIBV5 和 DIB，去掉 HBITMAP，得到 20,774 字节的 JPEG。
 3. 分别把粘贴临时图和剪贴板 PNG 放在隔离目录内，通过 QQ Unicode 富文本中的本地文件路径交给分派器。两次均收到一次原路径插图调用。用 [原生纹理读取方法](../../../tests/image-probe.cpp) 对这两个文件执行 `GF::CreateTextureFromFile` 和 `xGraphic32!LockTextureBitsEx`。前者每行 1,200 字节，后者每行 1,600 字节，后者的全部 159,600 个像素与剪贴板 PNG 的 RGBA 一致。
 
 未跟踪登录实例当时的调用栈。现场文件、格式对照和原生回放相互吻合。纹理实验验证了 QQ 加载透明 PNG 的能力，未覆盖真实窗口合成、发送时的转码或接收端。

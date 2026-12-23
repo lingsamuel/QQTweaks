@@ -6,7 +6,7 @@ CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -Wno-cast-function-type -static -s
 export TMPDIR := $(CURDIR)/build
 
 MINHOOK_OBJS := build/hook.o build/buffer.o build/trampoline.o build/hde/hde32.o
-IMAGE_SRCS := src/webp.cpp src/replacement.cpp src/replacement.S src/gif.cpp
+IMAGE_SRCS := src/webp.cpp src/replacement.cpp src/replacement.S src/rich_picture.cpp src/png_paste.cpp
 SCROLL_SRCS := src/scroll.cpp src/scroll.S
 
 .PHONY: all

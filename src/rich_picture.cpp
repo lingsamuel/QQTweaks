@@ -28,12 +28,32 @@ void(__thiscall *freeString)(void *);
 int (*fileExists)(const wchar_t *);
 int(__thiscall *originalLoad)(void *);
 int(__thiscall *originalPaste)(void *, void **, IDataObject *, DWORD);
-CLIPFORMAT screenshot, cloudFile;
+CLIPFORMAT screenshot, cloudFile, png;
 
 bool offers(IDataObject *data, CLIPFORMAT id) {
     FORMATETC format{id, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
     return data->QueryGetData(&format) == S_OK;
 }
+
+// OLE 数据在整个读取期间归 STGMEDIUM 管理，可能由源程序负责释放。
+struct Medium {
+    STGMEDIUM value{};
+    ~Medium() { ReleaseStgMedium(&value); }
+
+    bool get(IDataObject *data, CLIPFORMAT id) {
+        DWORD type = id == CF_BITMAP ? TYMED_GDI : TYMED_HGLOBAL;
+        FORMATETC format{id, nullptr, DVASPECT_CONTENT, -1, type};
+        STGMEDIUM result{};
+        if (data->GetData(&format, &result) != S_OK)
+            return false;
+        if (result.tymed != type) {
+            ReleaseStgMedium(&result);
+            return false;
+        }
+        value = result;
+        return true;
+    }
+};
 
 // 输入文件和缓存缩略图的扩展名都不保证与实际格式一致。
 ComPtr<IWICBitmapDecoder> openGif(IWICImagingFactory *factory, const wchar_t *path,
@@ -71,13 +91,16 @@ bool readableGif(IWICImagingFactory *factory, const wchar_t *path) {
            SUCCEEDED(frame->GetSize(&width, &height)) && width && height;
 }
 
-// 经 QQ 已挂载的虚拟文件系统解析当前账号目录。隐藏的返回参数是 CTXStringW。
+// 只在 QQ 已挂载的当前账号目录中读写。隐藏的 CTXStringW 返回值由原库释放。
+struct LocalFile {
+    void *name;
+    explicit LocalFile(const wchar_t *path) { toLocalFile(&name, path); }
+    ~LocalFile() { freeString(&name); }
+    const wchar_t *path() const { return static_cast<const wchar_t *>(name); }
+};
+
 ComPtr<IWICBitmapDecoder> cachedGif(IWICImagingFactory *factory, const wchar_t *path) {
-    void *local;
-    toLocalFile(&local, path);
-    auto decoder = openGif(factory, static_cast<const wchar_t *>(local), true);
-    freeString(&local);
-    return decoder;
+    return openGif(factory, LocalFile(path).path(), true);
 }
 
 // 不同 GIF 的调色板及透明像素的 RGB 可以不同，比较预乘后的实际首帧。
@@ -145,18 +168,11 @@ int __thiscall loadImage(void *picture) {
 enum class Action { Original, Files, Pictures };
 
 // 先取完整列表，避免已插入几张图片后才遇到其他文件，又把整批当作附件提交。
-Action classify(IDataObject *data, std::vector<std::wstring> &paths) {
-    FORMATETC format{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-    if (!data || data->QueryGetData(&format) != S_OK || offers(data, screenshot) || offers(data, cloudFile))
+Action classifyFiles(IDataObject *data, std::vector<std::wstring> &paths) {
+    Medium medium;
+    if (!medium.get(data, CF_HDROP))
         return Action::Original;
-    STGMEDIUM medium{};
-    if (data->GetData(&format, &medium) != S_OK)
-        return Action::Original;
-    struct Release {
-        STGMEDIUM *value;
-        ~Release() { ReleaseStgMedium(value); }
-    } release{&medium};
-    auto drop = static_cast<HDROP>(medium.hGlobal);
+    auto drop = static_cast<HDROP>(medium.value.hGlobal);
     UINT count = DragQueryFileW(drop, UINT_MAX, nullptr, 0);
     for (UINT i = 0; i < count; ++i) {
         UINT size = DragQueryFileW(drop, i, nullptr, 0);
@@ -188,7 +204,7 @@ Action classify(IDataObject *data, std::vector<std::wstring> &paths) {
 }
 
 // 使用 QQ 在“文件路径 + 位图”分支调用的 AddPicture 和插入后的编辑器操作。
-void insertGif(void **editor, const wchar_t *path) {
+bool insertPicture(void **editor, const wchar_t *path) {
     using AddPicture = HRESULT(WINAPI *)(void **, Picture *, DWORD, DWORD);
     using Update = HRESULT(WINAPI *)(void **, int);
     auto methods = static_cast<void **>(*editor);
@@ -197,19 +213,51 @@ void insertGif(void **editor, const wchar_t *path) {
     picture.mask = 0xf;
     picture.type = 1;
     setPath(&picture.path, path);
-    if (picture.path && SUCCEEDED(CoCreateGuid(&picture.id)) &&
-        SUCCEEDED(reinterpret_cast<AddPicture>(methods[0x568 / 4])(editor, &picture, 0, 0)))
+    bool inserted = picture.path && SUCCEEDED(CoCreateGuid(&picture.id)) &&
+                    SUCCEEDED(reinterpret_cast<AddPicture>(methods[0x568 / 4])(editor, &picture, 0, 0));
+    if (inserted)
         reinterpret_cast<Update>(methods[0x47c / 4])(editor, -2);
     freePicture(&picture);
+    return inserted;
+}
+
+// 与原生处理器按同一优先级取位图，只从这一次粘贴的对象读取 PNG。
+bool pastePng(void **editor, IDataObject *data) {
+    Medium source, bitmap;
+    if (!source.get(data, png) || (!bitmap.get(data, CF_BITMAP) && !bitmap.get(data, CF_DIB)))
+        return false;
+
+    GUID id;
+    wchar_t name[39];
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, name, 39))
+        return false;
+    std::wstring path = L"UserSysWinTemp:RichOle\\";
+    path += name;
+    path += L".png";
+    LocalFile local(path.c_str());
+    if (!local.path() || !saveTransparentPng(source.value.hGlobal, bitmap.value, local.path()))
+        return false;
+
+    // 成功后由 QQ 管理临时图片。编辑器拒绝时只清理本次新文件，不再次粘贴。
+    if (!insertPicture(editor, path.c_str()))
+        DeleteFileW(local.path());
+    return true;
 }
 
 // 聊天输入框的图片处理器排在 QQ 消息富文本之后、文件上传之前。
 // 返回 0 继续分派给 QQ 文件处理器，返回 1 表示本次输入已消费。
 int __thiscall paste(void *self, void **editor, IDataObject *data, DWORD operation) {
     std::vector<std::wstring> paths;
-    Action action;
+    Action action = Action::Original;
     try {
-        action = classify(data, paths);
+        bool files = data && offers(data, CF_HDROP);
+        bool image = data && !files && operation == 0 && png && offers(data, png);
+        if ((files || image) && !offers(data, screenshot) && !offers(data, cloudFile)) {
+            if (files)
+                action = classifyFiles(data, paths);
+            else if (pastePng(editor, data))
+                return 1;
+        }
     } catch (...) {
         action = Action::Original;
     }
@@ -218,12 +266,12 @@ int __thiscall paste(void *self, void **editor, IDataObject *data, DWORD operati
     if (action == Action::Files)
         return 0;
     for (const auto &path : paths)
-        insertGif(editor, path.c_str());
+        insertPicture(editor, path.c_str());
     return 1;
 }
 } // namespace
 
-void prepareGif(HMODULE af) {
+void prepareRichPictures(HMODULE af) {
     auto base = reinterpret_cast<BYTE *>(af);
     auto common = GetModuleHandleW(L"Common.dll");
     setPath = reinterpret_cast<decltype(setPath)>(GetProcAddress(common, "??4CTXBSTR@@QAEAAV0@PB_W@Z"));
@@ -245,6 +293,8 @@ void prepareGif(HMODULE af) {
     freePicture = reinterpret_cast<decltype(freePicture)>(base + 0x2b5ec);
     screenshot = RegisterClipboardFormatW(L"QQCapture_CLIPBOARDFORMAT");
     cloudFile = RegisterClipboardFormatW(L"QQ_CloudFile_Clipboard_Format");
+    if (toLocalFile && freeString)
+        png = RegisterClipboardFormatW(L"PNG");
     if (!screenshot || !cloudFile ||
         memcmp(entry, "\x55\x8b\xec\x81\xec\xc8\x02\x00\x00", 9) ||
         *reinterpret_cast<BYTE **>(base + 0x336434) != entry)

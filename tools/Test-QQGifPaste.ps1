@@ -47,6 +47,9 @@ namespace QQTweaks {
         static extern IntPtr GlobalFree(IntPtr handle);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)]
         static extern ushort RegisterClipboardFormatW(string name);
+        [DllImport("gdi32.dll")]
+        static extern IntPtr CreateDIBSection(IntPtr dc, byte[] header, int usage, out IntPtr bits,
+                                              IntPtr section, int offset);
         [DllImport("shell32.dll", CharSet=CharSet.Unicode, PreserveSig=false)]
         static extern void SHCreateItemFromParsingName(string name, IntPtr ctx, ref Guid iid, out IntPtr item);
         [DllImport("shell32.dll", PreserveSig=false)]
@@ -72,6 +75,7 @@ namespace QQTweaks {
         static readonly ushort Capture = RegisterClipboardFormatW("QQCapture_CLIPBOARDFORMAT");
         static readonly ushort Gif = RegisterClipboardFormatW("GIF");
         static readonly ushort Html = RegisterClipboardFormatW("HTML Format");
+        static readonly ushort Png = RegisterClipboardFormatW("PNG");
         static readonly IntPtr Null = IntPtr.Zero;
         static readonly List<Delegate> callbacks = new List<Delegate>();
         static IntPtr af, editor;
@@ -285,12 +289,14 @@ namespace QQTweaks {
                         Put(data, id, Memory(Encoding.ASCII.GetBytes("CameraCapture\0")));
                     } else if (id == Gif) {
                         Put(data, id, Memory(File.ReadAllBytes(path)));
+                    } else if (id == Png) {
+                        Put(data, id, Memory(EncodePng(sample)));
                     } else if (id == Html) {
                         var html = "Version:0.9\r\nStartHTML:-1\r\nEndHTML:-1\r\n<html><body><!--StartFragment--><img src=\"" +
                                    new Uri(path).AbsoluteUri + "\"><!--EndFragment--></body></html>\0";
                         Put(data, id, Memory(Encoding.UTF8.GetBytes(html)));
                     } else if (id == BitmapFormat) {
-                        Put(data, id, sample.GetHbitmap());
+                        PutPixels(data, sample, id);
                     } else if (id == Dib) {
                         using (var rgb = new Bitmap(sample))
                         using (var stream = new MemoryStream()) {
@@ -325,6 +331,116 @@ namespace QQTweaks {
                         color.G < 120 || color.R > 10 || color.B > 10) throw new InvalidDataException(name);
                     Console.WriteLine("{0} -> {1}, 1 frame, RGB({2},{3},{4})", name, expected, color.R, color.G, color.B);
                 }
+            }
+        }
+
+        // 模拟浏览器同时提供的两份位图。32 位保留原色，24 位按 Alpha 预乘且行尾对齐。
+        static void PutPixels(Com.IDataObject data, Bitmap image, ushort format) {
+            int bytes = format == BitmapFormat ? 4 : 3;
+            int stride = (image.Width * bytes + 3) & ~3;
+            var dib = new byte[40 + image.Height * stride];
+            dib[0] = 40;
+            BitConverter.GetBytes(image.Width).CopyTo(dib, 4);
+            BitConverter.GetBytes(bytes == 4 ? -image.Height : image.Height).CopyTo(dib, 8);
+            dib[12] = 1;
+            dib[14] = (byte)(bytes * 8);
+            for (int y = 0; y < image.Height; ++y) {
+                int pos = 40 + (bytes == 4 ? y : image.Height - 1 - y) * stride;
+                for (int x = 0; x < image.Width; ++x) {
+                    var c = image.GetPixel(x, y);
+                    int a = bytes == 3 ? c.A : 255;
+                    dib[pos++] = (byte)((c.B * a + 127) / 255);
+                    dib[pos++] = (byte)((c.G * a + 127) / 255);
+                    dib[pos++] = (byte)((c.R * a + 127) / 255);
+                    if (bytes == 4) dib[pos++] = c.A;
+                }
+            }
+            if (format == Dib) {
+                Put(data, Dib, Memory(dib));
+                return;
+            }
+            IntPtr bits;
+            var bitmap = CreateDIBSection(Null, dib, 0, out bits, Null, 0);
+            if (bitmap == Null) throw new InvalidOperationException("CreateDIBSection");
+            Marshal.Copy(dib, 40, bits, dib.Length - 40);
+            Put(data, BitmapFormat, bitmap);
+        }
+
+        static void CheckPng(IntPtr dispatcher, string work, Bitmap preview, byte[] png,
+                             string label, bool preserve, ushort bitmap = BitmapFormat,
+                             int operation = 0, bool capture = false) {
+            var iid = DataId;
+            Com.IDataObject data;
+            SHCreateDataObject(Null, 0, Null, Null, ref iid, out data);
+            try {
+                // 模拟分配器额外保留的空间，保存时只能写到 PNG 结束块为止。
+                Put(data, Png, Memory(png.Concat(new byte[8]).ToArray()));
+                PutPixels(data, preview, bitmap);
+                if (capture) Put(data, Capture, Memory(Encoding.ASCII.GetBytes("CameraCapture\0")));
+                var obj = Marshal.GetComInterfaceForObject(data, typeof(Com.IDataObject));
+                try { Paste(dispatcher, obj, operation); }
+                finally { Marshal.Release(obj); }
+            } finally { Marshal.ReleaseComObject(data); }
+
+            if (fileEvents != 0 || pictures.Count != 1 || pictureIds.Contains(Guid.Empty) ||
+                !pictures[0].StartsWith("UserSysWinTemp:RichOle\\") ||
+                pictureMask != (capture ? 0x40f : 0xf)) throw new InvalidDataException(label + " dispatch");
+            var saved = Path.Combine(work, "RichOle", Path.GetFileName(pictures[0]));
+            if (rejectAt == 1) {
+                if (File.Exists(saved)) throw new InvalidDataException(label + " leftover");
+            } else if (preserve) {
+                if (!File.ReadAllBytes(saved).SequenceEqual(png))
+                    throw new InvalidDataException(label + " lost original PNG");
+                using (var result = new Bitmap(saved)) {
+                    for (int y = 0; y < preview.Height; ++y)
+                        for (int x = 0; x < preview.Width; ++x)
+                            if (result.GetPixel(x, y) != preview.GetPixel(x, y))
+                                throw new InvalidDataException(label + " RGBA");
+                }
+            } else {
+                using (var result = new Bitmap(saved)) {
+                    var expected = bitmap == BitmapFormat ? ImageFormat.Png : ImageFormat.Jpeg;
+                    if (result.RawFormat.Guid != expected.Guid || Image.IsAlphaPixelFormat(result.PixelFormat))
+                        throw new InvalidDataException(label + " native bitmap");
+                }
+            }
+            Console.WriteLine("PNG: {0} -> {1}", label, rejectAt == 1 ? "rejected" : preserve ? "original RGBA" : "native");
+        }
+
+        static byte[] EncodePng(Bitmap image) {
+            using (var stream = new MemoryStream()) {
+                image.Save(stream, ImageFormat.Png);
+                return stream.ToArray();
+            }
+        }
+
+        static void CheckTransparency(IntPtr dispatcher, IntPtr file, string path, bool enabled) {
+            var work = Path.GetDirectoryName(path);
+            using (var image = new Bitmap(7, 5)) {
+                image.SetPixel(1, 2, Color.FromArgb(128, 217, 61, 9));
+                image.SetPixel(6, 4, Color.Lime);
+                var png = EncodePng(image);
+                CheckPaste(dispatcher, file, path, image, "QQ + PNG", ImageFormat.Gif, Rich, Png, BitmapFormat);
+                CheckPaste(dispatcher, file, path, image, "file + PNG", ImageFormat.Gif, FileDrop, Png, BitmapFormat);
+                // 模拟首次粘贴或刚清空临时目录的账号。
+                Directory.Move(Path.Combine(work, "RichOle"), Path.Combine(work, "earlier"));
+                CheckPng(dispatcher, work, image, png, "first bitmap", enabled);
+                CheckPng(dispatcher, work, image, png, "DIB", enabled, Dib);
+                CheckPng(dispatcher, work, image, png, "drop", false, operation: 1);
+                CheckPng(dispatcher, work, image, png, "screenshot", false, capture: true);
+                CheckPng(dispatcher, work, image, png.Take(png.Length - 12).ToArray(), "truncated", false);
+                CheckPng(dispatcher, work, image, png.Take(png.Length - 1).ToArray(), "incomplete IEND", false);
+                if (enabled) {
+                    rejectAt = 1;
+                    CheckPng(dispatcher, work, image, png, "editor refuses", true);
+                    rejectAt = 0;
+                }
+                image.SetPixel(6, 4, Color.Red);
+                CheckPng(dispatcher, work, image, png, "different last pixel", false);
+                using (var g = Graphics.FromImage(image)) g.Clear(Color.Green);
+                CheckPng(dispatcher, work, image, EncodePng(image), "opaque", false);
+                image.SetPixel(0, 0, Color.FromArgb(192, 45, 145, 245));
+                CheckPng(dispatcher, work, image, EncodePng(image), "partial alpha only", enabled);
             }
         }
 
@@ -392,6 +508,7 @@ namespace QQTweaks {
                     CheckPaste(dispatcher, file, path, sample, "GIF + HTML + bitmap + DIB",
                                ImageFormat.Png, Gif, Html, BitmapFormat, Dib);
                 }
+                CheckTransparency(dispatcher, file, path, enabled);
             } finally {
                 Marshal.Release(file);
                 Function<Member>(af + 0x15f296)(dispatcher);
