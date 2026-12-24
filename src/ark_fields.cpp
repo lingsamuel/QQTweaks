@@ -23,6 +23,8 @@ std::wstring field(void *message, size_t slot) {
     return result;
 }
 
+} // namespace
+
 std::string utf8(const std::wstring &s) {
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, s.data(), s.size(), nullptr, 0,
                                 nullptr, nullptr);
@@ -33,6 +35,7 @@ std::string utf8(const std::wstring &s) {
     return result;
 }
 
+namespace {
 std::wstring value(void *obj, const char *key) {
     auto node = member(obj, key);
     if (!node || type(node) != stringType)
@@ -108,6 +111,9 @@ bool readShare(void *message, Share &s) {
     s.preview = value(item, "preview");
     if (webLinkHost(s.preview).empty())
         s.preview.clear();
+    s.sourceIcon = value(item, "tagIcon");
+    if (webLinkHost(s.sourceIcon).empty())
+        s.sourceIcon.clear();
     return true;
 }
 } // namespace ark

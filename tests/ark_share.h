@@ -72,7 +72,7 @@ static HINTERNET WINAPI download(HINTERNET, LPCWSTR url, LPCWSTR, DWORD, DWORD f
 struct Message {
     Frame table = methods;
     void *methods[0x60 / 4]{};
-    wstring view = L"news", meta, prompt;
+    wstring app = L"com.tencent.tuwen.lua", view = L"news", meta, prompt;
     static HRESULT WINAPI get(Frame self, BSTR *out, const wstring Message::*which) {
         auto message = reinterpret_cast<Message *>(self);
         *out = SysAllocString((message->*which).c_str());
@@ -83,10 +83,12 @@ struct Message {
         return S_OK;
     }
     static HRESULT WINAPI getView(Frame p, BSTR *o) { return get(p, o, &Message::view); }
+    static HRESULT WINAPI getApp(Frame p, BSTR *o) { return get(p, o, &Message::app); }
     static HRESULT WINAPI getMeta(Frame p, BSTR *o) { return get(p, o, &Message::meta); }
     static HRESULT WINAPI getPrompt(Frame p, BSTR *o) { return get(p, o, &Message::prompt); }
     Message() {
-        methods[0x34 / 4] = methods[0x44 / 4] = reinterpret_cast<void *>(empty);
+        methods[0x34 / 4] = reinterpret_cast<void *>(getApp);
+        methods[0x44 / 4] = reinterpret_cast<void *>(empty);
         methods[0x3c / 4] = reinterpret_cast<void *>(getView);
         methods[0x4c / 4] = reinterpret_cast<void *>(getPrompt);
         methods[0x5c / 4] = reinterpret_cast<void *>(getMeta);
@@ -156,6 +158,11 @@ struct Fixture {
     }
 };
 
+} // namespace shares
+
+#include "struct_share.h"
+
+namespace shares {
 template<class Condition>
 static void pump(Condition ready) {
     DWORD start = GetTickCount();
@@ -184,6 +191,7 @@ static void test(const wstring &bin, const wstring &dir) {
     observe(entry<BYTE *>("wininet", "ReadUrlCacheEntryStream"), readCache);
     observe(entry<BYTE *>("wininet", "UnlockUrlCacheEntryStream"), unlockCache);
     observe(entry<BYTE *>("wininet", "InternetOpenUrlW"), download);
+    native::install(observe);
     check(MH_EnableHook(MH_ALL_HOOKS) == MH_OK, "enable share observers");
     auto file = _wfopen((dir + L"\\0_tmb.jpg").c_str(), L"rb");
     check(file != nullptr, "local PNG");
@@ -262,6 +270,12 @@ static void test(const wstring &bin, const wstring &dir) {
         next.render();
         pump([] { return refreshes >= 3 && finished == 4; });
         check(refreshes == 3 && downloads == 1, "no callbacks to destroyed frames");
+    }
+    {
+        Fixture card;
+        auto meta = data(L"https://other.invalid/local");
+        meta.insert(meta.find(L"\"preview\""), LR"("tagIcon":"https://other.invalid/local",)");
+        native::test(card, meta, target);
     }
     CloseHandle(allowRead);
     check(MH_Uninitialize() == MH_OK, "remove share observers");
