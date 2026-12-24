@@ -55,6 +55,7 @@ bool isTargetImageModule(const LdrUnicodeString *name) {
     static constexpr const wchar_t *kModules[] = {
         L"AFCtrl.dll", L"arkImage.dll", L"xImage.dll",
         L"Common.dll", L"GF.dll",       L"xGraphic32.dll",
+        L"ChatFrameApp.dll", L"jsonc.dll",
     };
     for (auto target : kModules) {
         if (matchesExportedName(name, target))
@@ -104,7 +105,7 @@ DWORD WINAPI watcherThread(void *param) {
     HANDLE waits[2] = {stopEvent, wakeEvent};
     for (;;) {
         auto progress = tryInstallAvailableImages();
-        if (progress != InstallProgress::Waiting)
+        if (progress == InstallProgress::Installed || progress == InstallProgress::Mismatch)
             break;
         // 即使注册通知失败也保留低频兜底轮询，否则完全事件驱动零唤醒开销。
         DWORD timeout = cookie ? INFINITE : 50;

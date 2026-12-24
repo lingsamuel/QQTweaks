@@ -6,6 +6,7 @@ bool mhInitialized = false;
 bool pinned = false;
 bool webpInstalled = false;
 bool replacementInstalled = false;
+bool arkChecked = false;
 bool installFailed = false;
 
 bool ensureMinHook() {
@@ -57,7 +58,7 @@ InstallProgress tryInstallAvailableImages() {
 
     if (installFailed)
         return InstallProgress::Mismatch;
-    if (webpInstalled && replacementInstalled)
+    if (webpInstalled && replacementInstalled && arkChecked)
         return InstallProgress::Installed;
 
     auto af = GetModuleHandleW(L"AFCtrl.dll");
@@ -94,7 +95,17 @@ InstallProgress tryInstallAvailableImages() {
         addReplacement = true;
     }
 
-    if ((addWebp || addReplacement) && MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
+    // ChatFrameApp 常晚于 AFCtrl 加载。图片控件不依赖聊天模块，先独立生效。
+    bool addArk = false;
+    if (!arkChecked && (addReplacement || replacementInstalled)) {
+        auto chat = GetModuleHandleW(L"ChatFrameApp.dll");
+        auto json = GetModuleHandleW(L"jsonc.dll");
+        if (chat && json) {
+            addArk = prepareArkShares(chat, GetModuleHandleW(L"GF.dll"), graphics, json);
+            arkChecked = true;
+        }
+    }
+    if ((addWebp || addReplacement || addArk) && MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
         markFailed();
         return InstallProgress::Mismatch;
     }
@@ -102,8 +113,9 @@ InstallProgress tryInstallAvailableImages() {
         webpInstalled = true;
     if (addReplacement)
         replacementInstalled = true;
-    return (webpInstalled && replacementInstalled) ? InstallProgress::Installed
-                                                   : InstallProgress::Waiting;
+    if (!webpInstalled || !replacementInstalled)
+        return InstallProgress::Waiting;
+    return arkChecked ? InstallProgress::Installed : InstallProgress::WaitingForChat;
 }
 
 #ifndef QQTWEAKS_PROXY
@@ -112,6 +124,8 @@ extern "C" __declspec(dllexport) BOOL __cdecl InitializeImages() {
     if (!GetModuleHandleW(L"AFCtrl.dll") || !GetModuleHandleW(L"arkImage.dll") ||
         !GetModuleHandleW(L"xImage.dll"))
         return FALSE;
-    return tryInstallAvailableImages() == InstallProgress::Installed;
+    // 独立图片宿主可以不加载聊天模块。后续调用仍可补装 Ark。
+    auto progress = tryInstallAvailableImages();
+    return progress == InstallProgress::Installed || progress == InstallProgress::WaitingForChat;
 }
 #endif

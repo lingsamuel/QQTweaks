@@ -6,7 +6,7 @@
 
 | 问题 | 已确认 | 仍待验证 |
 | --- | --- | --- |
-| [分享卡片提示 QQ 版本不支持](2026-12-24/ark-share.md) | 一条小红书分享在 Ark 应用查询失败后仍保留标题和链接。隔离回放可把标题交给原文本控件，QQ 自带解析器可取出完整网址 | 窗口中的排版和点击行为、其他分享类型、封面加载 |
+| [分享卡片提示 QQ 版本不支持](2026-12-24/ark-share.md) | [兼容显示](../ark-share.md)按分享字段恢复图文。现场数据在隔离宿主中取到封面，模拟单击传出完整网址。不同视图、缓存和失败分支的合成测试通过 | 登录窗口的排版、实际点击和更多来源的现场表现 |
 | [聊天链接在浏览器中先经过中转页](2026-12-24/chat-links.md) | [直开链接](../chat-links.md)在 QQ 提交点击检查前将原网址交给系统。隔离回放验证普通点击、提示控件和打开失败不回退 | 登录实例中的实际点击、网络请求和系统默认浏览器启动 |
 | [粘贴透明图片后输入框变黑底](2026-12-24/png-paste.md) | QQ 保存临时图时降为 24 位。[修复后](../image-fixes.md#透明-png-粘贴)优先插入与位图对应的透明 PNG，隔离回放中原图字节和绘图纹理的 RGBA 均完整保留 | 登录窗口的实际显示和发送后的接收端图片 |
 | [GIF 文件粘贴与拖入](../gif-input.md) | 将一个或多个 GIF 文件直接插入聊天输入框，等待用户发送。混合文件整批沿用 QQ 上传。[只有位图](2026-12-19/gif.md)时仍无法还原动画 | 登录窗口的拖放命中、可见动画和接收端文件 |
@@ -26,7 +26,7 @@
 make MINHOOK=/path/to/minhook-v1.3.4
 ```
 
-构建不会自动安装。日常使用只需 `build/version.dll`。[直开链接](../chat-links.md)、[图片兼容修复](../image-fixes.md)与[滚动优化](../scroll-fix.md)也包含在供测试宿主显式加载的 `build/QQTweaks.dll` 中。`build/image-probe.exe` 用于回放原生控件。
+构建不会自动安装。日常使用只需 `build/version.dll`。[图文分享](../ark-share.md)、[直开链接](../chat-links.md)、[图片兼容修复](../image-fixes.md)与[滚动优化](../scroll-fix.md)也包含在供测试宿主显式加载的 `build/QQTweaks.dll` 中。`build/image-probe.exe` 用于回放原生控件。
 
 ## 复现实验
 
@@ -50,7 +50,7 @@ make MINHOOK=/path/to/minhook-v1.3.4
 /mnt/c/Windows/SysWOW64/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'tools\Test-QQVersionProxy.ps1' -BinDir 'D:\Tencent\QQ\Bin'
 ```
 
-脚本核对 AFCtrl 指纹，在仓库内生成合成样本，检查运行前后文件名及内容一致。无开关时断言原始行为，带开关与代理验证时检查链接目标和打开次数、图片修复、GIF 路径与帧数、实际子画布大小、布局和像素。宿主模拟会话和窗口服务，截住系统打开和 QQ 后续分发，不启动 QQ 或浏览器。若测试进程启用了 `PreferSystem32Images` 且短名选中系统库，测试会报告这一限制，再按完整路径验证代理本身。
+脚本核对 AFCtrl 指纹，在仓库内生成合成样本，检查运行前后文件名及内容一致。无开关时断言原始行为，带开关与代理验证时检查 Ark 分享卡片的绘制和封面策略、链接目标和打开次数、图片修复、GIF 路径与帧数、实际子画布大小、布局和像素。宿主模拟会话和窗口服务，拦截封面请求、系统打开和 QQ 后续分发，不启动 QQ 或浏览器。若测试进程启用了 `PreferSystem32Images` 且短名选中系统库，测试会报告这一限制，再按完整路径验证代理本身。
 
 ### 查看进程资源
 

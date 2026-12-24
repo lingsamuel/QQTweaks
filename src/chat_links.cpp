@@ -10,22 +10,29 @@ constexpr GUID httpLink{0x4d26df00, 0x33a5, 0x4855, {0xb3, 0x12, 0x76, 0x3c, 0x7
 HRESULT(__thiscall *originalRoute)(void *, BSTR, IUnknown *, IUnknown *, IUnknown *);
 void(__thiscall *originalTipOpen)(void *, DWORD, DWORD);
 BSTR(__thiscall *getBstr)(void *);
+} // namespace
 
-// 只用 WinINet 解析协议和主机，不访问网络。交给 Shell 的是未重新编码的原字符串。
-// 返回值表示这次点击已接管。即使系统打开失败，也不能继续分发给 QQ。
-bool openWebLink(BSTR url) {
-    if (!url || (_wcsnicmp(url, L"http://", 7) && _wcsnicmp(url, L"https://", 8)))
-        return false;
+// 卡片标签与实际打开操作共用同一份协议、主机和字符检查，不访问网络。
+std::wstring_view webLinkHost(std::wstring_view url) {
+    if ((url.size() < 7 || _wcsnicmp(url.data(), L"http://", 7)) &&
+        (url.size() < 8 || _wcsnicmp(url.data(), L"https://", 8)))
+        return {};
     // Shell 接收以零结尾的单个目标，不能让嵌入的空字符截短网址。
-    UINT length = SysStringLen(url);
-    for (UINT i = 0; i < length; ++i) {
-        if (url[i] < L' ' || url[i] == L'"')
-            return false;
+    for (auto ch : url) {
+        if (ch < L' ' || ch == L'"')
+            return {};
     }
     URL_COMPONENTSW parts{};
     parts.dwStructSize = sizeof(parts);
     parts.dwHostNameLength = 1;
-    if (!InternetCrackUrlW(url, length, 0, &parts) || !parts.dwHostNameLength)
+    if (!InternetCrackUrlW(url.data(), url.size(), 0, &parts) || !parts.dwHostNameLength)
+        return {};
+    return {parts.lpszHostName, parts.dwHostNameLength};
+}
+
+// 交给 Shell 的是未重新编码的原字符串。系统打开失败也不再分发给 QQ。
+bool openWebLink(const wchar_t *url, UINT length) {
+    if (!url || webLinkHost({url, length}).empty())
         return false;
 
     SHELLEXECUTEINFOW open{};
@@ -37,6 +44,7 @@ bool openWebLink(BSTR url) {
     return true;
 }
 
+namespace {
 // 两种聊天窗口都把链接 GUID 放在事件上，实际地址保存在内层 ITXData。
 bool openChatLink(IUnknown *event) {
     auto methods = *reinterpret_cast<void ***>(event);
@@ -54,7 +62,7 @@ bool openChatLink(IUnknown *event) {
     methods = *reinterpret_cast<void ***>(info.Get());
     BSTR url = nullptr;
     HRESULT hr = reinterpret_cast<GetText>(methods[0x70 / 4])(info.Get(), "strLinkHttp", &url);
-    bool handled = SUCCEEDED(hr) && openWebLink(url);
+    bool handled = SUCCEEDED(hr) && openWebLink(url, SysStringLen(url));
     SysFreeString(url);
     return handled;
 }
@@ -76,7 +84,8 @@ HRESULT __thiscall startRoute(void *self, BSTR name, IUnknown *event, IUnknown *
 void __thiscall openFromTip(void *self, DWORD browser, DWORD flags) {
     auto tip = static_cast<BYTE *>(self);
     // GetBSTR 借用控件的 CTXStringW 缓冲区，所有权仍在 QQ。
-    if (!openWebLink(getBstr(tip + 0x48)))
+    auto url = getBstr(tip + 0x48);
+    if (!openWebLink(url, SysStringLen(url)))
         return originalTipOpen(self, browser, flags);
 
     if (auto panel = *reinterpret_cast<void **>(tip + 0x30)) {

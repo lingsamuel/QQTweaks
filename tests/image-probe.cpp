@@ -217,6 +217,8 @@ static bool waitForPatch(const BYTE *address, DWORD timeoutMs, const char *label
     return false;
 }
 
+#include "ark_share.h"
+
 int wmain(int argc, wchar_t **argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -248,6 +250,7 @@ int wmain(int argc, wchar_t **argv) {
         fixed = true;
     } else if (arg3.rfind(L"proxy-late:", 0) == 0) {
         loadLibraries(bin, dir);
+        shares::loadChat(bin);
         wstring proxySpec = arg3.substr(11);
         HMODULE proxy = LoadLibraryW(proxySpec.c_str());
         check(proxy != nullptr, "load proxy late");
@@ -270,6 +273,7 @@ int wmain(int argc, wchar_t **argv) {
         loadLibraries(bin, dir);
         fixed = argc == 4;
         if (fixed) {
+            shares::loadChat(bin);
             auto dll = LoadLibraryExW(arg3.c_str(), nullptr,
                                       LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
             check(dll != nullptr, "load DLL");
@@ -285,6 +289,8 @@ int wmain(int argc, wchar_t **argv) {
     receiveResult(fixed);
     gifDisplay(dir, fixed);
     testScroll(fixed);
+    if (fixed)
+        shares::test(bin, dir);
     const wstring root = L"OSRoot:" + dir;
     unsigned png = 0;
     for (const wstring name : {L"sample.jpg", L"sample.png", L"png.jpg", L"sample.gif", L"sample.webp",
